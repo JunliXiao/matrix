@@ -7,10 +7,15 @@
 //            只認得「格子網格」(Cell)，完全不知道畫面上是什麼
 //    面板層  InfoPanel
 //            中央資訊看板，由外殼在場景畫完之後疊上去
-//    模擬層  Scene（目前只有 MatrixScene）
+//    模擬層  Scene（MatrixScene、RainScene）
 //            決定每一格該顯示什麼，並處理自己專屬的按鍵
 //
-//  全域按鍵（Enter / A / S / Q）由外殼處理，其餘一律轉交給目前的場景。
+//  按鍵：
+//    全域（外殼處理）  Enter 看板開關 ／ A、S 上一個、下一個場景（循環）／ Q、Esc 離開
+//    Matrix 場景       Space 換配色 ／ Z 落速 ／ X 密度（皆循環）
+//    Rain 場景         ← → 風向（吹向左 / 無 / 吹向右，不循環）
+//                      ↑ ↓ 風速（慢 / 中 / 快，不循環）／ X 密度（循環）
+//  其餘按鍵一律轉交給目前的場景，場景不認得的就忽略。
 //  編譯時需加 -lwinmm（timeBeginPeriod / timeEndPeriod）。
 // ============================================================
 
@@ -59,6 +64,37 @@ constexpr int   BODY_RATIO_PERCENT = 60;            // 尾巴前段佔幾 % 用�
 
 // 尾巴上的字元平常停留不動，每幀每格有千分之幾的機率換成別的字（越大越閃）
 constexpr int   FLICKER_PER_MILLE = 30;
+
+// ---- 風（Rain、Snow 共用）----
+// ← → 決定風向（吹向左 / 無 / 吹向右），↑ ↓ 決定風速（慢 / 中 / 快），兩者獨立。
+// 這裡的數字是「相對風力」（0~1），各場景再乘上自己的最大值，所以同一檔風在雨和雪裡強度一致。
+constexpr float WIND_STRENGTH_LEVELS[3] = {0.3f, 0.65f, 1.0f};
+constexpr float WIND_EASE_SECONDS = 0.8f;           // 風力追上目標值的時間常數（越大轉向越慢）
+
+// ---- Rain 場景 ----
+// 三個景深層，依序為 遠 / 中 / 近（近的畫在上面）。
+constexpr float RAIN_FALL_SPEED[3]  = {18.0f, 28.0f, 40.0f};  // 落下速度（列／秒），固定不可調
+constexpr int   RAIN_STREAK_LEN[3]  = {2, 3, 5};              // 雨絲長度（列）；建議不小於「每幀位移」= 速度 / FPS
+constexpr int   RAIN_LAYER_SHARE_PERCENT[3] = {45, 35, 20};   // 各層佔雨滴總數的百分比（加起來 100）
+constexpr float RAIN_SPEED_JITTER = 0.1f;                     // 每滴速度的隨機偏差（±10%）
+
+// X 鍵：密度，每格畫面面積平均有幾滴雨，依序為 稀疏 / 普通 / 密集
+constexpr float RAIN_DENSITY_LEVELS[3] = {0.015f, 0.04f, 0.09f};
+constexpr int   RAIN_DEFAULT_DENSITY_LEVEL = 1;
+
+// 風力 = 1 時雨絲的斜率（橫向幾格 / 縱向幾列）。終端機的格子約 1:2（寬:高），
+// 所以 0.5 約等於 '\' 字元本身的傾斜角，再大就會比字元更斜。
+constexpr float RAIN_MAX_SLANT = 1.6f;
+// 實際斜率小於此值時畫成直線，否則畫成 '/' 或 '\'
+constexpr float RAIN_VERTICAL_THRESHOLD = 0.2f;
+// 垂直雨絲的字元：遠、中、近（¦ 是 U+00A6，窄寬度、各字型都有，用來表現遠處較淡的細絲）
+constexpr uint16_t RAIN_VERTICAL_GLYPH[3] = {0x00A6, '|', '|'};
+
+// 雨絲顏色（xterm 256 色編號）：每層一組，頭部較亮、尾巴較暗
+constexpr int RAIN_HEAD_COLOR[3] = {31, 39, 117};
+constexpr int RAIN_TAIL_COLOR[3] = {24, 32, 39};
+constexpr int RAIN_PANEL_BORDER_COLOR = 39;         // 中央看板：邊框
+constexpr int RAIN_PANEL_TEXT_COLOR   = 159;        // 中央看板：文字
 // ============================================================
 
 
@@ -92,6 +128,9 @@ struct Rect {
     int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     bool contains(int x, int y) const { return x >= x0 && x < x1 && y >= y0 && y < y1; }
 };
+
+// 方向鍵的代碼：刻意放在字元範圍之外，才不會和一般按鍵撞在一起
+enum Key : int { K_UP = 0x1000, K_DOWN, K_LEFT, K_RIGHT };
 
 
 // ============================================================
@@ -645,11 +684,189 @@ private:
 
 
 // ============================================================
-//  按鍵
+//  風（Rain、Snow 共用）
 // ============================================================
 
-// 方向鍵的代碼：刻意放在字元範圍之外，才不會和一般按鍵撞在一起
-enum Key : int { K_UP = 0x1000, K_DOWN, K_LEFT, K_RIGHT };
+// 「天氣」的一部分，由外殼持有、以參考傳給需要風的場景。
+// 風向與風速各自獨立，而且都「不循環」：風向停在最左（吹向左）或最右（吹向右）就不再動，風速同理。
+struct Wind {
+    int   dir = 0;     // -1 吹向左，0 無風，+1 吹向右
+    int   level = 0;   // 0 / 1 / 2 = 慢 / 中 / 快；無風時沒有作用，切到有風向時才看得出來
+    float cur = 0.0f;  // 目前實際的風力（帶正負號，-1 ~ +1），朝目標值緩動
+
+    float target() const { return static_cast<float>(dir) * WIND_STRENGTH_LEVELS[level]; }
+
+    // 每幀呼叫一次。指數趨近：不論幀率，轉向所需的時間都一樣，整片雨雪不會瞬間換斜率
+    void step(float dt) {
+        cur += (target() - cur) * (1.0f - std::exp(-dt / WIND_EASE_SECONDS));
+    }
+
+    // 處理方向鍵。回傳 true 表示這個鍵屬於風（即使已經在邊界、沒有任何變化）
+    bool handleKey(int key) {
+        switch (key) {
+        case K_LEFT:  dir   = std::max(-1, dir - 1);   return true;
+        case K_RIGHT: dir   = std::min(1, dir + 1);    return true;
+        case K_UP:    level = std::min(2, level + 1);  return true;
+        case K_DOWN:  level = std::max(0, level - 1);  return true;
+        default:      return false;
+        }
+    }
+};
+
+
+// ============================================================
+//  Rain 雨場景
+//
+//  和 Matrix 的「每格去問自己那一欄」不同，這裡是「推」的模型：
+//  每個粒子自己決定要寫哪些格子，所以雨絲可以斜著跨欄。
+//  粒子分三個景深層（遠 → 近依序繪製，近的蓋過遠的）；
+//  各層落速固定，風只影響橫向：雨絲斜率 = 風力 × RAIN_MAX_SLANT（每層斜率相同，雨絲才會互相平行）。
+// ============================================================
+
+class RainScene : public Scene {
+public:
+    explicit RainScene(Wind& wind) : wind_(wind) {
+        // 調色盤：每層兩個色位（頭部、尾巴）加上面板的邊框與文字。
+        // 每個色碼都以 0 開頭、自帶完整屬性，不依賴前一格留下的粗體狀態。
+        colors_[0] = sgr(RAIN_PANEL_BORDER_COLOR, true);
+        colors_[1] = sgr(RAIN_PANEL_TEXT_COLOR, true);
+        pal_[PAL_PANEL_BORDER] = colors_[0].c_str();
+        pal_[PAL_PANEL_TEXT]   = colors_[1].c_str();
+        for (int l = 0; l < LAYERS; ++l) {
+            colors_[2 + 2 * l]     = sgr(RAIN_HEAD_COLOR[l], false);
+            colors_[2 + 2 * l + 1] = sgr(RAIN_TAIL_COLOR[l], false);
+            pal_[headColor(l)] = colors_[2 + 2 * l].c_str();
+            pal_[tailColor(l)] = colors_[2 + 2 * l + 1].c_str();
+        }
+    }
+
+    // pal_ 指向自己的字串成員，所以不可複製或搬移
+    RainScene(const RainScene&) = delete;
+    RainScene& operator=(const RainScene&) = delete;
+
+    void resize(int w, int h) override {
+        width_ = w;
+        height_ = h;
+        for (int l = 0; l < LAYERS; ++l)
+            adjustLayer(l, /*rescatter=*/true); // 開場就已經在下雨：粒子散佈在整個畫面
+    }
+
+    void update(float dt) override {
+        if (width_ <= 0 || height_ <= 0) return;
+        const float slant = wind_.cur * RAIN_MAX_SLANT;
+        const float w = static_cast<float>(width_);
+        for (int l = 0; l < LAYERS; ++l) {
+            const float len = static_cast<float>(RAIN_STREAK_LEN[l]);
+            for (Drop& d : layers_[l]) {
+                const float dy = RAIN_FALL_SPEED[l] * d.speed * dt;
+                d.y += dy;
+                d.x += slant * dy;
+                d.x = std::fmod(d.x, w);          // 橫向環繞：密度不會因為風而偏向某一側
+                if (d.x < 0.0f) d.x += w;
+                if (d.y - len >= static_cast<float>(height_))
+                    spawn(d, l, /*anywhere=*/false); // 整條雨絲都落出畫面：從頂端重新落下
+            }
+        }
+    }
+
+    void draw(Cell* grid, int w, int h, const Rect&) override {
+        if (w <= 0 || h <= 0) return;
+        const float slant = wind_.cur * RAIN_MAX_SLANT;
+        const bool vertical = std::fabs(slant) < RAIN_VERTICAL_THRESHOLD;
+        // 風往右吹，雨往右下落，雨絲從左上連到右下 → '\'；往左吹則是 '/'
+        const uint16_t slantGlyph = static_cast<uint16_t>(slant > 0.0f ? '\\' : '/');
+
+        for (int l = 0; l < LAYERS; ++l) {                 // 由遠到近
+            const uint16_t glyph = vertical ? RAIN_VERTICAL_GLYPH[l] : slantGlyph;
+            for (const Drop& d : layers_[l]) {
+                const int headRow = static_cast<int>(std::floor(d.y - 0.5f));
+                for (int k = 0; k < RAIN_STREAK_LEN[l]; ++k) {
+                    const int cy = headRow - k;            // 從頭部往上，每列一格
+                    if (cy < 0 || cy >= h) continue;
+                    // 這一列的橫向位置：沿著雨絲往回推 slant × 與頭部的列距
+                    const float xr = d.x - slant * (d.y - (static_cast<float>(cy) + 0.5f));
+                    int cx = static_cast<int>(std::floor(xr)) % w;
+                    if (cx < 0) cx += w;
+                    grid[static_cast<size_t>(cy) * w + cx] =
+                        Cell{glyph, k == 0 ? headColor(l) : tailColor(l)};
+                }
+            }
+        }
+    }
+
+    bool onKey(int key) override {
+        if (wind_.handleKey(key)) return false;            // ← → ↑ ↓：風向、風速（風的狀態共用）
+        if (key == 'X') {                                  // X：密度循環
+            densityLevel_ = (densityLevel_ + 1) % 3;
+            for (int l = 0; l < LAYERS; ++l)
+                adjustLayer(l, /*rescatter=*/false);       // 增加的粒子隨機出現在畫面上，減少的直接移除
+        }
+        return false;                                      // 配色固定，不需要整幀重畫
+    }
+
+    const char* const* palette() const override { return pal_; }
+
+private:
+    static constexpr int LAYERS = 3;
+
+    static uint8_t headColor(int layer) { return static_cast<uint8_t>(PAL_SCENE_0 + 2 * layer); }
+    static uint8_t tailColor(int layer) { return static_cast<uint8_t>(PAL_SCENE_0 + 2 * layer + 1); }
+
+    // 完整自帶屬性的前景色：先 0 重置，再設色（bold = true 時加粗）
+    static std::string sgr(int color256, bool bold) {
+        std::string s = bold ? "\x1B[0;1;38;5;" : "\x1B[0;38;5;";
+        appendInt(s, color256);
+        s += 'm';
+        return s;
+    }
+
+    struct Drop {
+        float x = 0.0f, y = 0.0f; // 頭部位置（格子座標；格子 c 涵蓋 [c, c+1)），y 可為負（還在畫面上方）
+        float speed = 1.0f;       // 這一滴的速度倍率（接近 1）
+    };
+
+    static float frand() { return static_cast<float>(std::rand()) / static_cast<float>(RAND_MAX); }
+
+    // 重新生成一滴雨。anywhere = true：散佈在整個「一輪行程」上（開場、增加密度時）；
+    // false：從畫面頂端上方一點點開始（落出畫面後重生）。兩者在穩態下的垂直分佈一致。
+    void spawn(Drop& d, int layer, bool anywhere) const {
+        const float len = static_cast<float>(RAIN_STREAK_LEN[layer]);
+        d.x = frand() * static_cast<float>(width_);
+        d.y = anywhere ? -len + frand() * (static_cast<float>(height_) + 2.0f * len)
+                       : -frand() * len;
+        d.speed = 1.0f + (frand() * 2.0f - 1.0f) * RAIN_SPEED_JITTER;
+    }
+
+    size_t targetCount(int layer) const {
+        const double total = static_cast<double>(width_) * height_ * RAIN_DENSITY_LEVELS[densityLevel_];
+        return static_cast<size_t>(std::lround(total * RAIN_LAYER_SHARE_PERCENT[layer] / 100.0));
+    }
+
+    // 讓這一層的雨滴數量符合目前的密度與視窗大小
+    void adjustLayer(int layer, bool rescatter) {
+        std::vector<Drop>& v = layers_[layer];
+        const size_t n = targetCount(layer);
+        if (rescatter) v.clear();
+        if (v.size() > n) v.resize(n);
+        while (v.size() < n) {
+            Drop d;
+            spawn(d, layer, /*anywhere=*/true);
+            v.push_back(d);
+        }
+    }
+
+    Wind& wind_;
+    int width_ = 0, height_ = 0;
+    int densityLevel_ = RAIN_DEFAULT_DENSITY_LEVEL;
+    std::vector<Drop> layers_[LAYERS];
+    std::string colors_[2 + 2 * LAYERS];
+    const char* pal_[PAL_SIZE] = {};
+};
+
+
+// ============================================================
+//  按鍵
+// ============================================================
 
 // 讀一個按鍵（呼叫前請先確認 _kbhit()）。
 //  - 方向鍵等擴充鍵在 _getch 會分成兩次回傳：先 0 或 0xE0，再來才是實際鍵碼。
@@ -681,8 +898,11 @@ int main() {
 
     std::srand(static_cast<unsigned int>(std::time(nullptr)));
 
+    Wind wind; // 風：Rain、Snow 共用，由外殼持有
+
     std::vector<std::unique_ptr<Scene>> scenes;
     scenes.push_back(std::make_unique<MatrixScene>());
+    scenes.push_back(std::make_unique<RainScene>(wind));
     size_t sceneIdx = 0;
 
     Renderer renderer;
@@ -737,7 +957,9 @@ int main() {
         renderer.present(hOut, scene.palette());
 
         // 5. 推進模擬，然後睡到下一幀
-        scene.update(frameClock.consumeDt());
+        const float dt = frameClock.consumeDt();
+        wind.step(dt);
+        scene.update(dt);
         frameClock.waitNextFrame();
     }
 
