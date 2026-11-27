@@ -1,5 +1,5 @@
 // ============================================================
-//  matrix.cpp — 終端機動畫（目前只有 Matrix 文字雨一個場景）
+//  matrix.cpp — 終端機動畫
 //
 //  架構分成三塊，彼此只透過下面這幾個小型別溝通：
 //
@@ -7,14 +7,15 @@
 //            只認得「格子網格」(Cell)，完全不知道畫面上是什麼
 //    面板層  InfoPanel
 //            中央資訊看板，由外殼在場景畫完之後疊上去
-//    模擬層  Scene（MatrixScene、RainScene）
+//    模擬層  Scene（MatrixScene、RainScene、SnowScene）
 //            決定每一格該顯示什麼，並處理自己專屬的按鍵
 //
 //  按鍵：
 //    全域（外殼處理）  Enter 看板開關 ／ A、S 上一個、下一個場景（循環）／ Q、Esc 離開
 //    Matrix 場景       Space 換配色 ／ Z 落速 ／ X 密度（皆循環）
-//    Rain 場景         ← → 風向（吹向左 / 無 / 吹向右，不循環）
+//    Rain / Snow 場景  ← → 風向（吹向左 / 無 / 吹向右，不循環）
 //                      ↑ ↓ 風速（慢 / 中 / 快，不循環）／ X 密度（循環）
+//                      風向風速兩個場景共用，切換場景時保持不變
 //  其餘按鍵一律轉交給目前的場景，場景不認得的就忽略。
 //  編譯時需加 -lwinmm（timeBeginPeriod / timeEndPeriod）。
 // ============================================================
@@ -30,6 +31,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <ctime>
 #include <memory>
 #include <string>
@@ -95,6 +97,42 @@ constexpr int RAIN_HEAD_COLOR[3] = {31, 39, 117};
 constexpr int RAIN_TAIL_COLOR[3] = {24, 32, 39};
 constexpr int RAIN_PANEL_BORDER_COLOR = 39;         // 中央看板：邊框
 constexpr int RAIN_PANEL_TEXT_COLOR   = 159;        // 中央看板：文字
+
+// ---- Snow 場景 ----
+// 三個景深層，依序為 遠 / 中 / 近（近的畫在上面）。
+constexpr float SNOW_FALL_SPEED[3] = {2.5f, 4.5f, 7.0f};      // 落下速度（列／秒），固定不可調
+constexpr float SNOW_SPEED_JITTER = 0.25f;                    // 每片速度的隨機偏差（±25%）
+constexpr int   SNOW_LAYER_SHARE_PERCENT[3] = {50, 33, 17};   // 各層佔雪花總數的百分比（加起來 100）
+
+// 左右搖擺：每片雪有自己的相位、頻率與幅度（幅度 = 該層上限 × 0.5~1 的隨機倍率）
+constexpr float SNOW_SWAY_AMPLITUDE[3] = {0.5f, 1.0f, 1.8f};  // 各層搖擺幅度上限（格）
+constexpr float SNOW_SWAY_FREQ_MIN = 0.8f;                    // 搖擺角速度範圍（rad/s；2π / 這個值 = 週期秒數）
+constexpr float SNOW_SWAY_FREQ_MAX = 2.0f;
+
+// X 鍵：密度，每格畫面面積平均有幾片雪，依序為 稀疏 / 普通 / 密集
+constexpr float SNOW_DENSITY_LEVELS[3] = {0.012f, 0.03f, 0.07f};
+constexpr int   SNOW_DEFAULT_DENSITY_LEVEL = 1;
+
+// 風對雪的影響比對雨大得多（雪輕）：風力 = 1 時的橫向速度（格／秒），再乘上各層的係數。
+// 近處的雪在畫面上位移得比遠處快（視差），所以係數由遠到近遞增。
+constexpr float SNOW_MAX_WIND_SPEED = 20.0f;
+constexpr float SNOW_WIND_COUPLING[3] = {0.5f, 0.8f, 1.1f};
+
+// 雪花字元（Unicode 碼點）：每層一組，每片雪生成時隨機挑一個，之後不變。
+// 預設只用 ASCII：寬度一定是 1 格、每種字型都有。想換更像雪花的字元，請先確認三件事：
+//   1. 寬度：East Asian「Ambiguous」字元（如 U+00B7 · 、U+2022 • 、U+00B0 °）
+//      在中日韓區域設定的 conhost 可能被當成 2 格，後面整行都會錯位；
+//   2. 字型涵蓋：conhost 的字型回退比 Windows Terminal 弱，缺字會變方框或寬度不同；
+//   3. emoji 呈現：U+2744 ❄ 之類可能被換成彩色 emoji 字型，不吃前景色。
+// 候選：U+2219 ∙（寬度為中性，Consolas 有）。請在 conhost 與 Windows Terminal 都實際看過再採用。
+constexpr uint16_t SNOW_GLYPHS_FAR[]  = {'.'};
+constexpr uint16_t SNOW_GLYPHS_MID[]  = {'+', '*'};
+constexpr uint16_t SNOW_GLYPHS_NEAR[] = {'*', 'o'};
+
+// 雪花顏色（xterm 256 色編號）：遠 → 近由暗灰到亮白
+constexpr int SNOW_COLOR[3] = {245, 250, 231};
+constexpr int SNOW_PANEL_BORDER_COLOR = 250;        // 中央看板：邊框
+constexpr int SNOW_PANEL_TEXT_COLOR   = 231;        // 中央看板：文字
 // ============================================================
 
 
@@ -500,6 +538,23 @@ private:
 
 
 // ============================================================
+//  場景共用的小工具
+// ============================================================
+
+// 0 ~ 1 之間的隨機浮點數
+static float frand() { return static_cast<float>(std::rand()) / static_cast<float>(RAND_MAX); }
+
+// 完整自帶屬性的前景色（xterm 256 色）：先 0 重置，再設色（bold = true 時加粗）。
+// 以 0 開頭代表不依賴前一格留下的粗體狀態，差異比對輸出時不受格子順序影響。
+static std::string sgr256(int color256, bool bold) {
+    std::string s = bold ? "\x1B[0;1;38;5;" : "\x1B[0;38;5;";
+    appendInt(s, color256);
+    s += 'm';
+    return s;
+}
+
+
+// ============================================================
 //  模擬層：Scene 介面
 // ============================================================
 
@@ -728,13 +783,13 @@ public:
     explicit RainScene(Wind& wind) : wind_(wind) {
         // 調色盤：每層兩個色位（頭部、尾巴）加上面板的邊框與文字。
         // 每個色碼都以 0 開頭、自帶完整屬性，不依賴前一格留下的粗體狀態。
-        colors_[0] = sgr(RAIN_PANEL_BORDER_COLOR, true);
-        colors_[1] = sgr(RAIN_PANEL_TEXT_COLOR, true);
+        colors_[0] = sgr256(RAIN_PANEL_BORDER_COLOR, true);
+        colors_[1] = sgr256(RAIN_PANEL_TEXT_COLOR, true);
         pal_[PAL_PANEL_BORDER] = colors_[0].c_str();
         pal_[PAL_PANEL_TEXT]   = colors_[1].c_str();
         for (int l = 0; l < LAYERS; ++l) {
-            colors_[2 + 2 * l]     = sgr(RAIN_HEAD_COLOR[l], false);
-            colors_[2 + 2 * l + 1] = sgr(RAIN_TAIL_COLOR[l], false);
+            colors_[2 + 2 * l]     = sgr256(RAIN_HEAD_COLOR[l], false);
+            colors_[2 + 2 * l + 1] = sgr256(RAIN_TAIL_COLOR[l], false);
             pal_[headColor(l)] = colors_[2 + 2 * l].c_str();
             pal_[tailColor(l)] = colors_[2 + 2 * l + 1].c_str();
         }
@@ -812,20 +867,10 @@ private:
     static uint8_t headColor(int layer) { return static_cast<uint8_t>(PAL_SCENE_0 + 2 * layer); }
     static uint8_t tailColor(int layer) { return static_cast<uint8_t>(PAL_SCENE_0 + 2 * layer + 1); }
 
-    // 完整自帶屬性的前景色：先 0 重置，再設色（bold = true 時加粗）
-    static std::string sgr(int color256, bool bold) {
-        std::string s = bold ? "\x1B[0;1;38;5;" : "\x1B[0;38;5;";
-        appendInt(s, color256);
-        s += 'm';
-        return s;
-    }
-
     struct Drop {
         float x = 0.0f, y = 0.0f; // 頭部位置（格子座標；格子 c 涵蓋 [c, c+1)），y 可為負（還在畫面上方）
         float speed = 1.0f;       // 這一滴的速度倍率（接近 1）
     };
-
-    static float frand() { return static_cast<float>(std::rand()) / static_cast<float>(RAND_MAX); }
 
     // 重新生成一滴雨。anywhere = true：散佈在整個「一輪行程」上（開場、增加密度時）；
     // false：從畫面頂端上方一點點開始（落出畫面後重生）。兩者在穩態下的垂直分佈一致。
@@ -860,6 +905,144 @@ private:
     int densityLevel_ = RAIN_DEFAULT_DENSITY_LEVEL;
     std::vector<Drop> layers_[LAYERS];
     std::string colors_[2 + 2 * LAYERS];
+    const char* pal_[PAL_SIZE] = {};
+};
+
+
+// ============================================================
+//  Snow 雪場景
+//
+//  同樣是「推」的模型、同樣三個景深層、同樣共用 Wind，和 Rain 的差別在於：
+//    - 每片雪只佔一格（不是一條斜線），落速慢得多；
+//    - 左右搖擺：每片雪有自己的相位、頻率、幅度，畫出來的位置 = 基準位置 + 幅度 × sin(相位)；
+//    - 風是「推動」而不是「傾斜」：風力直接變成橫向速度，而且比對雨的影響大得多，
+//      強風下雪幾乎是橫著飛。
+// ============================================================
+
+class SnowScene : public Scene {
+public:
+    explicit SnowScene(Wind& wind) : wind_(wind) {
+        // 調色盤：面板邊框、面板文字，加上每層一個色位。每個色碼都自帶完整屬性（以 0 開頭）
+        colors_[0] = sgr256(SNOW_PANEL_BORDER_COLOR, true);
+        colors_[1] = sgr256(SNOW_PANEL_TEXT_COLOR, true);
+        pal_[PAL_PANEL_BORDER] = colors_[0].c_str();
+        pal_[PAL_PANEL_TEXT]   = colors_[1].c_str();
+        for (int l = 0; l < LAYERS; ++l) {
+            colors_[2 + l] = sgr256(SNOW_COLOR[l], false);
+            pal_[flakeColor(l)] = colors_[2 + l].c_str();
+        }
+        glyphs_[0].assign(std::begin(SNOW_GLYPHS_FAR),  std::end(SNOW_GLYPHS_FAR));
+        glyphs_[1].assign(std::begin(SNOW_GLYPHS_MID),  std::end(SNOW_GLYPHS_MID));
+        glyphs_[2].assign(std::begin(SNOW_GLYPHS_NEAR), std::end(SNOW_GLYPHS_NEAR));
+    }
+
+    // pal_ 指向自己的字串成員，所以不可複製或搬移
+    SnowScene(const SnowScene&) = delete;
+    SnowScene& operator=(const SnowScene&) = delete;
+
+    void resize(int w, int h) override {
+        width_ = w;
+        height_ = h;
+        for (int l = 0; l < LAYERS; ++l)
+            adjustLayer(l, /*rescatter=*/true); // 開場就已經在下雪：散佈在整個畫面
+    }
+
+    void update(float dt) override {
+        if (width_ <= 0 || height_ <= 0) return;
+        const float w = static_cast<float>(width_);
+        for (int l = 0; l < LAYERS; ++l) {
+            // 風 → 橫向速度（格／秒）；帶正負號，正 = 往右
+            const float windVx = wind_.cur * SNOW_MAX_WIND_SPEED * SNOW_WIND_COUPLING[l];
+            for (Flake& f : layers_[l]) {
+                f.y += SNOW_FALL_SPEED[l] * f.speed * dt;
+                f.x += windVx * dt;
+                f.phase += f.omega * dt;
+                if (f.phase > TWO_PI) f.phase -= TWO_PI;   // dt 有上限（MAX_DT），減一次就夠
+                f.x = std::fmod(f.x, w);                   // 橫向環繞：密度不會因為風而偏向某一側
+                if (f.x < 0.0f) f.x += w;
+                if (f.y >= static_cast<float>(height_))
+                    spawn(f, l, /*anywhere=*/false);       // 落出畫面：從頂端重新落下
+            }
+        }
+    }
+
+    void draw(Cell* grid, int w, int h, const Rect&) override {
+        if (w <= 0 || h <= 0) return;
+        for (int l = 0; l < LAYERS; ++l) {                 // 由遠到近，近的蓋過遠的
+            for (const Flake& f : layers_[l]) {
+                const int cy = static_cast<int>(std::floor(f.y));
+                if (cy < 0 || cy >= h) continue;
+                int cx = static_cast<int>(std::floor(f.x + f.amp * std::sin(f.phase))) % w;
+                if (cx < 0) cx += w;
+                grid[static_cast<size_t>(cy) * w + cx] = Cell{f.glyph, flakeColor(l)};
+            }
+        }
+    }
+
+    bool onKey(int key) override {
+        if (wind_.handleKey(key)) return false;            // ← → ↑ ↓：風向、風速（風的狀態與 Rain 共用）
+        if (key == 'X') {                                  // X：密度循環
+            densityLevel_ = (densityLevel_ + 1) % 3;
+            for (int l = 0; l < LAYERS; ++l)
+                adjustLayer(l, /*rescatter=*/false);       // 增加的隨機出現在畫面上，減少的直接移除
+        }
+        return false;                                      // 配色固定，不需要整幀重畫
+    }
+
+    const char* const* palette() const override { return pal_; }
+
+private:
+    static constexpr int LAYERS = 3;
+    static constexpr float TWO_PI = 6.28318531f;
+
+    static uint8_t flakeColor(int layer) { return static_cast<uint8_t>(PAL_SCENE_0 + layer); }
+
+    struct Flake {
+        float x = 0.0f, y = 0.0f; // 基準位置（不含搖擺）；y 可為負（還在畫面上方）
+        float phase = 0.0f;       // 搖擺相位（rad）
+        float omega = 1.0f;       // 搖擺角速度（rad/s）
+        float amp = 1.0f;         // 搖擺幅度（格）
+        float speed = 1.0f;       // 落速倍率（接近 1）
+        uint16_t glyph = '*';
+    };
+
+    // 重新生成一片雪。anywhere = true：散佈在整個畫面高度（開場、增加密度時）；
+    // false：從畫面頂端上方一點點開始（落出畫面後重生）。兩者在穩態下的垂直分佈一致。
+    void spawn(Flake& f, int layer, bool anywhere) const {
+        f.x = frand() * static_cast<float>(width_);
+        f.y = anywhere ? frand() * static_cast<float>(height_) : -frand();
+        f.speed = 1.0f + (frand() * 2.0f - 1.0f) * SNOW_SPEED_JITTER;
+        f.phase = frand() * TWO_PI;
+        f.omega = SNOW_SWAY_FREQ_MIN + (SNOW_SWAY_FREQ_MAX - SNOW_SWAY_FREQ_MIN) * frand();
+        f.amp = SNOW_SWAY_AMPLITUDE[layer] * (0.5f + 0.5f * frand());
+        const std::vector<uint16_t>& pool = glyphs_[layer];
+        f.glyph = pool[static_cast<size_t>(std::rand()) % pool.size()];
+    }
+
+    size_t targetCount(int layer) const {
+        const double total = static_cast<double>(width_) * height_ * SNOW_DENSITY_LEVELS[densityLevel_];
+        return static_cast<size_t>(std::lround(total * SNOW_LAYER_SHARE_PERCENT[layer] / 100.0));
+    }
+
+    // 讓這一層的雪花數量符合目前的密度與視窗大小
+    void adjustLayer(int layer, bool rescatter) {
+        std::vector<Flake>& v = layers_[layer];
+        const size_t n = targetCount(layer);
+        if (rescatter) v.clear();
+        if (v.size() > n) v.resize(n);
+        while (v.size() < n) {
+            Flake f;
+            spawn(f, layer, /*anywhere=*/true);
+            v.push_back(f);
+        }
+    }
+
+    Wind& wind_;
+    int width_ = 0, height_ = 0;
+    int densityLevel_ = SNOW_DEFAULT_DENSITY_LEVEL;
+    std::vector<Flake> layers_[LAYERS];
+    std::vector<uint16_t> glyphs_[LAYERS];
+    std::string colors_[2 + LAYERS];
     const char* pal_[PAL_SIZE] = {};
 };
 
@@ -903,6 +1086,7 @@ int main() {
     std::vector<std::unique_ptr<Scene>> scenes;
     scenes.push_back(std::make_unique<MatrixScene>());
     scenes.push_back(std::make_unique<RainScene>(wind));
+    scenes.push_back(std::make_unique<SnowScene>(wind));
     size_t sceneIdx = 0;
 
     Renderer renderer;
