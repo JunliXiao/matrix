@@ -1,5 +1,5 @@
 // ============================================================
-//  matrix.cpp — 終端機動畫
+//  matrix.cpp — 終端機動畫（目前只有 Matrix 文字雨一個場景）
 //
 //  架構分成三塊，彼此只透過下面這幾個小型別溝通：
 //
@@ -47,13 +47,14 @@ constexpr float MAX_DT = 0.1f;                      // 單幀時間上限（秒�
 constexpr ULONGLONG SYSINFO_INTERVAL_MS = 1000;     // CPU / RAM 更新間隔
 
 // ---- Matrix 場景 ----
-// Z 鍵：基礎落下速度（列／秒），依序為 慢 / 中 / 快
-constexpr float SPEED_LEVELS[3] = {8.0f, 14.0f, 24.0f};
+// 以下所有「檔位」陣列：檔位數 = 陣列長度，增減元素即可（預設檔位必須在範圍內，編譯時會檢查）。
+// Z 鍵：基礎落下速度（列／秒），由慢到快
+constexpr float SPEED_LEVELS[] = {8.0f, 14.0f, 24.0f};
 constexpr int   DEFAULT_SPEED_LEVEL = 1;            // 預設用「中」
 
-// X 鍵：雨滴離開畫面後，到下一滴出現前最多空幾列，依序為 稀疏 / 普通 / 密集
+// X 鍵：雨滴離開畫面後，到下一滴出現前最多空幾列，由稀疏到密集
 // （數字越大越稀疏；0 表示一離開就立刻從頂端再下一滴）
-constexpr int   GAP_LEVELS[3] = {120, 30, 0};
+constexpr int   GAP_LEVELS[] = {120, 30, 0};
 constexpr int   DEFAULT_DENSITY_LEVEL = 1;          // 預設用「普通」
 
 // 每一欄的速度會乘上一個隨機倍率，讓雨滴不要整齊劃一
@@ -68,20 +69,21 @@ constexpr int   BODY_RATIO_PERCENT = 60;            // 尾巴前段佔幾 % 用�
 constexpr int   FLICKER_PER_MILLE = 30;
 
 // ---- 風（Rain、Snow 共用）----
-// ← → 決定風向（吹向左 / 無 / 吹向右），↑ ↓ 決定風速（慢 / 中 / 快），兩者獨立。
+// ← → 決定風向（吹向左 / 無 / 吹向右），↑ ↓ 決定風速（由慢到快；檔位數 = 陣列長度），兩者獨立。
 // 這裡的數字是「相對風力」（0~1），各場景再乘上自己的最大值，所以同一檔風在雨和雪裡強度一致。
-constexpr float WIND_STRENGTH_LEVELS[3] = {0.3f, 0.65f, 1.0f};
+constexpr float WIND_STRENGTH_LEVELS[] = {0.3f, 0.65f, 1.0f};
 constexpr float WIND_EASE_SECONDS = 0.8f;           // 風力追上目標值的時間常數（越大轉向越慢）
 
 // ---- Rain 場景 ----
-// 三個景深層，依序為 遠 / 中 / 近（近的畫在上面）。
-constexpr float RAIN_FALL_SPEED[3]  = {18.0f, 28.0f, 40.0f};  // 落下速度（列／秒），固定不可調
-constexpr int   RAIN_STREAK_LEN[3]  = {2, 3, 5};              // 雨絲長度（列）；建議不小於「每幀位移」= 速度 / FPS
-constexpr int   RAIN_LAYER_SHARE_PERCENT[3] = {45, 35, 20};   // 各層佔雨滴總數的百分比（加起來 100）
+// 景深層由遠到近（近的畫在上面）。層數 = 這一區第一個陣列的長度；
+// 所有「每層一個值」的陣列長度必須一致，不一致編譯時會報錯。
+constexpr float RAIN_FALL_SPEED[]  = {18.0f, 28.0f, 40.0f};  // 落下速度（列／秒），固定不可調
+constexpr int   RAIN_STREAK_LEN[]  = {2, 3, 5};              // 雨絲長度（列）；建議不小於「每幀位移」= 速度 / FPS
+constexpr int   RAIN_LAYER_SHARE_PERCENT[] = {45, 35, 20};   // 各層佔雨滴總數的百分比（加起來 100）
 constexpr float RAIN_SPEED_JITTER = 0.1f;                     // 每滴速度的隨機偏差（±10%）
 
-// X 鍵：密度，每格畫面面積平均有幾滴雨，依序為 稀疏 / 普通 / 密集
-constexpr float RAIN_DENSITY_LEVELS[3] = {0.015f, 0.04f, 0.09f};
+// X 鍵：密度，每格畫面面積平均有幾滴雨，由稀疏到密集（檔位數 = 陣列長度）
+constexpr float RAIN_DENSITY_LEVELS[] = {0.015f, 0.04f, 0.09f};
 constexpr int   RAIN_DEFAULT_DENSITY_LEVEL = 1;
 
 // 風力 = 1 時雨絲的斜率（橫向幾格 / 縱向幾列）。終端機的格子約 1:2（寬:高），
@@ -90,47 +92,51 @@ constexpr float RAIN_MAX_SLANT = 1.6f;
 // 實際斜率小於此值時畫成直線，否則畫成 '/' 或 '\'
 constexpr float RAIN_VERTICAL_THRESHOLD = 0.2f;
 // 垂直雨絲的字元：遠、中、近（¦ 是 U+00A6，窄寬度、各字型都有，用來表現遠處較淡的細絲）
-constexpr uint16_t RAIN_VERTICAL_GLYPH[3] = {0x00A6, '|', '|'};
+constexpr uint16_t RAIN_VERTICAL_GLYPH[] = {0x00A6, '|', '|'};
 
 // 雨絲顏色（xterm 256 色編號）：每層一組，頭部較亮、尾巴較暗
-constexpr int RAIN_HEAD_COLOR[3] = {31, 39, 117};
-constexpr int RAIN_TAIL_COLOR[3] = {24, 32, 39};
+constexpr int RAIN_HEAD_COLOR[] = {31, 39, 117};
+constexpr int RAIN_TAIL_COLOR[] = {24, 32, 39};
 constexpr int RAIN_PANEL_BORDER_COLOR = 39;         // 中央看板：邊框
 constexpr int RAIN_PANEL_TEXT_COLOR   = 159;        // 中央看板：文字
 
 // ---- Snow 場景 ----
-// 三個景深層，依序為 遠 / 中 / 近（近的畫在上面）。
-constexpr float SNOW_FALL_SPEED[3] = {2.5f, 4.5f, 7.0f};      // 落下速度（列／秒），固定不可調
+// 景深層由遠到近（近的畫在上面）。層數 = 這一區第一個陣列的長度；
+// 所有「每層一個值」的陣列長度必須一致，不一致編譯時會報錯。
+constexpr float SNOW_FALL_SPEED[] = {2.5f, 4.5f, 7.0f};      // 落下速度（列／秒），固定不可調
 constexpr float SNOW_SPEED_JITTER = 0.25f;                    // 每片速度的隨機偏差（±25%）
-constexpr int   SNOW_LAYER_SHARE_PERCENT[3] = {50, 33, 17};   // 各層佔雪花總數的百分比（加起來 100）
+constexpr int   SNOW_LAYER_SHARE_PERCENT[] = {50, 33, 17};   // 各層佔雪花總數的百分比（加起來 100）
 
 // 左右搖擺：每片雪有自己的相位、頻率與幅度（幅度 = 該層上限 × 0.5~1 的隨機倍率）
-constexpr float SNOW_SWAY_AMPLITUDE[3] = {0.5f, 1.0f, 1.8f};  // 各層搖擺幅度上限（格）
+constexpr float SNOW_SWAY_AMPLITUDE[] = {0.5f, 1.0f, 1.8f};  // 各層搖擺幅度上限（格）
 constexpr float SNOW_SWAY_FREQ_MIN = 0.8f;                    // 搖擺角速度範圍（rad/s；2π / 這個值 = 週期秒數）
 constexpr float SNOW_SWAY_FREQ_MAX = 2.0f;
 
-// X 鍵：密度，每格畫面面積平均有幾片雪，依序為 稀疏 / 普通 / 密集
-constexpr float SNOW_DENSITY_LEVELS[3] = {0.012f, 0.03f, 0.07f};
+// X 鍵：密度，每格畫面面積平均有幾片雪，由稀疏到密集（檔位數 = 陣列長度）
+constexpr float SNOW_DENSITY_LEVELS[] = {0.012f, 0.03f, 0.07f};
 constexpr int   SNOW_DEFAULT_DENSITY_LEVEL = 1;
 
 // 風對雪的影響比對雨大得多（雪輕）：風力 = 1 時的橫向速度（格／秒），再乘上各層的係數。
 // 近處的雪在畫面上位移得比遠處快（視差），所以係數由遠到近遞增。
 constexpr float SNOW_MAX_WIND_SPEED = 20.0f;
-constexpr float SNOW_WIND_COUPLING[3] = {0.5f, 0.8f, 1.1f};
+constexpr float SNOW_WIND_COUPLING[] = {0.5f, 0.8f, 1.1f};
 
-// 雪花字元（Unicode 碼點）：每層一組，每片雪生成時隨機挑一個，之後不變。
+// 雪花字元（Unicode 碼點）：每列一層（由遠到近），每片雪生成時從該列隨機挑一個，之後不變。
+// 每列最多 6 個，不足的自動補 0（0 代表這一列結束，所以字元本身不可為 0）。
 // 預設只用 ASCII：寬度一定是 1 格、每種字型都有。想換更像雪花的字元，請先確認三件事：
 //   1. 寬度：East Asian「Ambiguous」字元（如 U+00B7 · 、U+2022 • 、U+00B0 °）
 //      在中日韓區域設定的 conhost 可能被當成 2 格，後面整行都會錯位；
 //   2. 字型涵蓋：conhost 的字型回退比 Windows Terminal 弱，缺字會變方框或寬度不同；
 //   3. emoji 呈現：U+2744 ❄ 之類可能被換成彩色 emoji 字型，不吃前景色。
 // 候選：U+2219 ∙（寬度為中性，Consolas 有）。請在 conhost 與 Windows Terminal 都實際看過再採用。
-constexpr uint16_t SNOW_GLYPHS_FAR[]  = {'.'};
-constexpr uint16_t SNOW_GLYPHS_MID[]  = {'+', '*'};
-constexpr uint16_t SNOW_GLYPHS_NEAR[] = {'*', 'o'};
+constexpr uint16_t SNOW_GLYPHS[][6] = {
+    {'.'},        // 遠
+    {'+', '*'},   // 中
+    {'*', 'o'},   // 近
+};
 
 // 雪花顏色（xterm 256 色編號）：遠 → 近由暗灰到亮白
-constexpr int SNOW_COLOR[3] = {245, 250, 231};
+constexpr int SNOW_COLOR[] = {245, 250, 231};
 constexpr int SNOW_PANEL_BORDER_COLOR = 250;        // 中央看板：邊框
 constexpr int SNOW_PANEL_TEXT_COLOR   = 231;        // 中央看板：文字
 // ============================================================
@@ -169,6 +175,10 @@ struct Rect {
 
 // 方向鍵的代碼：刻意放在字元範圍之外，才不會和一般按鍵撞在一起
 enum Key : int { K_UP = 0x1000, K_DOWN, K_LEFT, K_RIGHT };
+
+// 陣列長度（編譯期常數）。檔位與層數一律用它從參數陣列推導，程式裡不寫死 3。
+template <typename T, size_t N>
+constexpr int countOf(const T (&)[N]) { return static_cast<int>(N); }
 
 
 // ============================================================
@@ -661,14 +671,14 @@ public:
     bool onKey(int key) override {
         switch (key) {
         case ' ': // 空白鍵切換配色
-            themeIndex_ = (themeIndex_ + 1) % 3;
+            themeIndex_ = (themeIndex_ + 1) % THEME_COUNT;
             rebuildPalette();
             return true; // 格子內容沒變、只有顏色碼變了，所以要整幀重畫
         case 'Z': // 落下速度循環
-            speedLevel_ = (speedLevel_ + 1) % 3;
+            speedLevel_ = (speedLevel_ + 1) % SPEED_LEVEL_COUNT;
             return false;
         case 'X': // 密度循環
-            densityLevel_ = (densityLevel_ + 1) % 3;
+            densityLevel_ = (densityLevel_ + 1) % DENSITY_LEVEL_COUNT;
             // 還在畫面上方排隊的雨滴立刻依新密度重抽位置，已在畫面上的讓它自然落完
             for (auto& d : drops_) {
                 if (d.pos < 0.0f)
@@ -695,12 +705,21 @@ private:
         const char* tail;
         const char* box;
     };
-    static constexpr Theme THEMES[3] = {
+    static constexpr Theme THEMES[] = {
         {"\x1B[1;97m", "\x1B[38;5;46m",  "\x1B[38;5;22m",  "\x1B[1;38;5;46m"},
         {"\x1B[1;97m", "\x1B[38;5;51m",  "\x1B[38;5;201m", "\x1B[1;38;5;213m"},
         {"\x1B[1;93m", "\x1B[38;5;196m", "\x1B[38;5;88m",  "\x1B[1;38;5;196m"}
     };
     static constexpr const char* COLOR_WHITE = "\x1B[1;97m"; // 看板文字用的白色
+
+    // 檔位數量由資料推導（增減上面參數陣列的元素即可），並在編譯時檢查預設值有效
+    static constexpr int THEME_COUNT = countOf(THEMES);
+    static constexpr int SPEED_LEVEL_COUNT = countOf(SPEED_LEVELS);
+    static constexpr int DENSITY_LEVEL_COUNT = countOf(GAP_LEVELS);
+    static_assert(DEFAULT_SPEED_LEVEL >= 0 && DEFAULT_SPEED_LEVEL < SPEED_LEVEL_COUNT,
+                  "DEFAULT_SPEED_LEVEL is out of range");
+    static_assert(DEFAULT_DENSITY_LEVEL >= 0 && DEFAULT_DENSITY_LEVEL < DENSITY_LEVEL_COUNT,
+                  "DEFAULT_DENSITY_LEVEL is out of range");
 
     // 每一欄一滴雨：位置用浮點數，才能依「經過時間」平滑前進
     struct Drop {
@@ -744,9 +763,12 @@ private:
 
 // 「天氣」的一部分，由外殼持有、以參考傳給需要風的場景。
 // 風向與風速各自獨立，而且都「不循環」：風向停在最左（吹向左）或最右（吹向右）就不再動，風速同理。
+constexpr int WIND_LEVEL_COUNT = countOf(WIND_STRENGTH_LEVELS);
+static_assert(WIND_LEVEL_COUNT >= 1, "WIND_STRENGTH_LEVELS must not be empty");
+
 struct Wind {
     int   dir = 0;     // -1 吹向左，0 無風，+1 吹向右
-    int   level = 0;   // 0 / 1 / 2 = 慢 / 中 / 快；無風時沒有作用，切到有風向時才看得出來
+    int   level = 0;   // 0 ~ WIND_LEVEL_COUNT-1，由慢到快；無風時沒有作用，切到有風向時才看得出來
     float cur = 0.0f;  // 目前實際的風力（帶正負號，-1 ~ +1），朝目標值緩動
 
     float target() const { return static_cast<float>(dir) * WIND_STRENGTH_LEVELS[level]; }
@@ -761,7 +783,7 @@ struct Wind {
         switch (key) {
         case K_LEFT:  dir   = std::max(-1, dir - 1);   return true;
         case K_RIGHT: dir   = std::min(1, dir + 1);    return true;
-        case K_UP:    level = std::min(2, level + 1);  return true;
+        case K_UP:    level = std::min(WIND_LEVEL_COUNT - 1, level + 1);  return true;
         case K_DOWN:  level = std::max(0, level - 1);  return true;
         default:      return false;
         }
@@ -852,7 +874,7 @@ public:
     bool onKey(int key) override {
         if (wind_.handleKey(key)) return false;            // ← → ↑ ↓：風向、風速（風的狀態共用）
         if (key == 'X') {                                  // X：密度循環
-            densityLevel_ = (densityLevel_ + 1) % 3;
+            densityLevel_ = (densityLevel_ + 1) % DENSITY_LEVEL_COUNT;
             for (int l = 0; l < LAYERS; ++l)
                 adjustLayer(l, /*rescatter=*/false);       // 增加的粒子隨機出現在畫面上，減少的直接移除
         }
@@ -862,7 +884,16 @@ public:
     const char* const* palette() const override { return pal_; }
 
 private:
-    static constexpr int LAYERS = 3;
+    static constexpr int LAYERS = countOf(RAIN_FALL_SPEED);   // 景深層數 = 參數陣列長度
+    static constexpr int DENSITY_LEVEL_COUNT = countOf(RAIN_DENSITY_LEVELS);
+    static_assert(countOf(RAIN_STREAK_LEN) == LAYERS, "RAIN_STREAK_LEN needs one entry per layer");
+    static_assert(countOf(RAIN_LAYER_SHARE_PERCENT) == LAYERS, "RAIN_LAYER_SHARE_PERCENT needs one entry per layer");
+    static_assert(countOf(RAIN_VERTICAL_GLYPH) == LAYERS, "RAIN_VERTICAL_GLYPH needs one entry per layer");
+    static_assert(countOf(RAIN_HEAD_COLOR) == LAYERS, "RAIN_HEAD_COLOR needs one entry per layer");
+    static_assert(countOf(RAIN_TAIL_COLOR) == LAYERS, "RAIN_TAIL_COLOR needs one entry per layer");
+    static_assert(PAL_SCENE_0 + 2 * LAYERS <= PAL_SIZE, "too many layers for the palette (raise PAL_SIZE)");
+    static_assert(RAIN_DEFAULT_DENSITY_LEVEL >= 0 && RAIN_DEFAULT_DENSITY_LEVEL < DENSITY_LEVEL_COUNT,
+                  "RAIN_DEFAULT_DENSITY_LEVEL is out of range");
 
     static uint8_t headColor(int layer) { return static_cast<uint8_t>(PAL_SCENE_0 + 2 * layer); }
     static uint8_t tailColor(int layer) { return static_cast<uint8_t>(PAL_SCENE_0 + 2 * layer + 1); }
@@ -919,6 +950,14 @@ private:
 //      強風下雪幾乎是橫著飛。
 // ============================================================
 
+// 每一列（層）至少要有一個字元，否則生成雪花時沒有東西可挑
+constexpr bool snowGlyphRowsNonEmpty() {
+    for (int r = 0; r < countOf(SNOW_GLYPHS); ++r)
+        if (SNOW_GLYPHS[r][0] == 0) return false;
+    return true;
+}
+static_assert(snowGlyphRowsNonEmpty(), "every row of SNOW_GLYPHS needs at least one glyph");
+
 class SnowScene : public Scene {
 public:
     explicit SnowScene(Wind& wind) : wind_(wind) {
@@ -930,10 +969,11 @@ public:
         for (int l = 0; l < LAYERS; ++l) {
             colors_[2 + l] = sgr256(SNOW_COLOR[l], false);
             pal_[flakeColor(l)] = colors_[2 + l].c_str();
+            for (uint16_t g : SNOW_GLYPHS[l]) {      // 該層的字元表：讀到 0 為止
+                if (g == 0) break;
+                glyphs_[l].push_back(g);
+            }
         }
-        glyphs_[0].assign(std::begin(SNOW_GLYPHS_FAR),  std::end(SNOW_GLYPHS_FAR));
-        glyphs_[1].assign(std::begin(SNOW_GLYPHS_MID),  std::end(SNOW_GLYPHS_MID));
-        glyphs_[2].assign(std::begin(SNOW_GLYPHS_NEAR), std::end(SNOW_GLYPHS_NEAR));
     }
 
     // pal_ 指向自己的字串成員，所以不可複製或搬移
@@ -982,7 +1022,7 @@ public:
     bool onKey(int key) override {
         if (wind_.handleKey(key)) return false;            // ← → ↑ ↓：風向、風速（風的狀態與 Rain 共用）
         if (key == 'X') {                                  // X：密度循環
-            densityLevel_ = (densityLevel_ + 1) % 3;
+            densityLevel_ = (densityLevel_ + 1) % DENSITY_LEVEL_COUNT;
             for (int l = 0; l < LAYERS; ++l)
                 adjustLayer(l, /*rescatter=*/false);       // 增加的隨機出現在畫面上，減少的直接移除
         }
@@ -992,7 +1032,16 @@ public:
     const char* const* palette() const override { return pal_; }
 
 private:
-    static constexpr int LAYERS = 3;
+    static constexpr int LAYERS = countOf(SNOW_FALL_SPEED);   // 景深層數 = 參數陣列長度
+    static constexpr int DENSITY_LEVEL_COUNT = countOf(SNOW_DENSITY_LEVELS);
+    static_assert(countOf(SNOW_LAYER_SHARE_PERCENT) == LAYERS, "SNOW_LAYER_SHARE_PERCENT needs one entry per layer");
+    static_assert(countOf(SNOW_SWAY_AMPLITUDE) == LAYERS, "SNOW_SWAY_AMPLITUDE needs one entry per layer");
+    static_assert(countOf(SNOW_WIND_COUPLING) == LAYERS, "SNOW_WIND_COUPLING needs one entry per layer");
+    static_assert(countOf(SNOW_COLOR) == LAYERS, "SNOW_COLOR needs one entry per layer");
+    static_assert(countOf(SNOW_GLYPHS) == LAYERS, "SNOW_GLYPHS needs one row per layer");
+    static_assert(PAL_SCENE_0 + LAYERS <= PAL_SIZE, "too many layers for the palette (raise PAL_SIZE)");
+    static_assert(SNOW_DEFAULT_DENSITY_LEVEL >= 0 && SNOW_DEFAULT_DENSITY_LEVEL < DENSITY_LEVEL_COUNT,
+                  "SNOW_DEFAULT_DENSITY_LEVEL is out of range");
     static constexpr float TWO_PI = 6.28318531f;
 
     static uint8_t flakeColor(int layer) { return static_cast<uint8_t>(PAL_SCENE_0 + layer); }
