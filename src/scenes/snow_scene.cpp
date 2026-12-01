@@ -14,13 +14,14 @@
 #include "../core/types.h"
 #include "../core/util.h"
 #include "../core/wind.h"
+#include "../core/world.h"
 
 namespace {
 
 // ---- 可調參數 ----
 // 景深層由遠到近（近的畫在上面）。層數 = 這一區第一個陣列的長度；
 // 所有「每層一個值」的陣列長度必須一致，不一致編譯時會報錯。
-constexpr float SNOW_FALL_SPEED[] = {2.5f, 4.5f, 7.0f};      // 落下速度（列／秒），固定不可調
+constexpr float SNOW_FALL_SPEED[] = {2.5f, 4.5f, 7.0f};      // 落下速度（列／秒），固定不可調；最近一層 ÷ ROWS_PER_METER = 自然落速（約 1 公尺／秒）
 constexpr float SNOW_SPEED_JITTER = 0.25f;                    // 每片速度的隨機偏差（±25%）
 constexpr int   SNOW_LAYER_SHARE_PERCENT[] = {50, 33, 17};   // 各層佔雪花總數的百分比（加起來 100）
 
@@ -33,10 +34,10 @@ constexpr float SNOW_SWAY_FREQ_MAX = 2.0f;
 constexpr float SNOW_DENSITY_LEVELS[] = {0.012f, 0.03f, 0.07f};
 constexpr int   SNOW_DEFAULT_DENSITY_LEVEL = 1;
 
-// 風對雪的影響比對雨大得多（雪輕）：風力 = 1 時的橫向速度（格／秒），再乘上各層的係數。
-// 近處的雪在畫面上位移得比遠處快（視差），所以係數由遠到近遞增。
-constexpr float SNOW_MAX_WIND_SPEED = 20.0f;
-constexpr float SNOW_WIND_COUPLING[] = {0.5f, 0.8f, 1.1f};
+// 風對雪的影響：雪花的橫向速度 = 側風風速 × SNOW_WIND_FOLLOW（1 = 完全跟著風走）。
+// 落下的垂直速度不受風影響。雪的自然落速慢（最近一層約 1 公尺／秒），所以同樣的風，
+// 雪會比雨飄得斜得多，不需要另外設定。遠處的層依落速比例縮小橫向速度（視差，見 core/world.h）。
+constexpr float SNOW_WIND_FOLLOW = 1.0f;
 
 // 雪花字元（Unicode 碼點）：每列一層（由遠到近），每片雪生成時從該列隨機挑一個，之後不變。
 // 每列最多 6 個，不足的自動補 0（0 代表這一列結束，所以字元本身不可為 0）。
@@ -98,9 +99,10 @@ public:
     void update(float dt) override {
         if (width_ <= 0 || height_ <= 0) return;
         const float w = static_cast<float>(width_);
+        // 側風 → 最近一層的橫向速度（格／秒，帶正負號，往右為正）；其他層依落速比例縮小（透視）
+        const float nearVx = wind_.speedMps() * SNOW_WIND_FOLLOW * ROWS_PER_METER * CELL_ASPECT;
         for (int l = 0; l < LAYERS; ++l) {
-            // 風 → 橫向速度（格／秒）；帶正負號，正 = 往右
-            const float windVx = wind_.cur * SNOW_MAX_WIND_SPEED * SNOW_WIND_COUPLING[l];
+            const float windVx = nearVx * (SNOW_FALL_SPEED[l] / SNOW_FALL_SPEED[LAYERS - 1]);
             for (Flake& f : layers_[l]) {
                 f.y += SNOW_FALL_SPEED[l] * f.speed * dt;
                 f.x += windVx * dt;
@@ -128,7 +130,7 @@ public:
     }
 
     bool onKey(int key) override {
-        if (wind_.handleKey(key)) return false;            // ← → ↑ ↓：風向、風速（風的狀態與 Rain 共用）
+        if (wind_.handleKey(key)) return false;            // ← →：風向（風的狀態與 Rain 共用）
         if (key == 'X') {                                  // X：密度循環
             densityLevel_ = (densityLevel_ + 1) % DENSITY_LEVEL_COUNT;
             for (int l = 0; l < LAYERS; ++l)
@@ -144,7 +146,6 @@ private:
     static constexpr int DENSITY_LEVEL_COUNT = countOf(SNOW_DENSITY_LEVELS);
     static_assert(countOf(SNOW_LAYER_SHARE_PERCENT) == LAYERS, "SNOW_LAYER_SHARE_PERCENT needs one entry per layer");
     static_assert(countOf(SNOW_SWAY_AMPLITUDE) == LAYERS, "SNOW_SWAY_AMPLITUDE needs one entry per layer");
-    static_assert(countOf(SNOW_WIND_COUPLING) == LAYERS, "SNOW_WIND_COUPLING needs one entry per layer");
     static_assert(countOf(SNOW_COLOR) == LAYERS, "SNOW_COLOR needs one entry per layer");
     static_assert(countOf(SNOW_GLYPHS) == LAYERS, "SNOW_GLYPHS needs one row per layer");
     static_assert(PAL_SCENE_0 + LAYERS <= PAL_SIZE, "too many layers for the palette (raise PAL_SIZE)");

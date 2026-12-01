@@ -14,13 +14,14 @@
 #include "../core/types.h"
 #include "../core/util.h"
 #include "../core/wind.h"
+#include "../core/world.h"
 
 namespace {
 
 // ---- 可調參數 ----
 // 景深層由遠到近（近的畫在上面）。層數 = 這一區第一個陣列的長度；
 // 所有「每層一個值」的陣列長度必須一致，不一致編譯時會報錯。
-constexpr float RAIN_FALL_SPEED[]  = {18.0f, 28.0f, 40.0f};  // 落下速度（列／秒），固定不可調
+constexpr float RAIN_FALL_SPEED[]  = {18.0f, 28.0f, 40.0f};  // 落下速度（列／秒），固定不可調；最近一層 ÷ ROWS_PER_METER = 自然落速（約 6 公尺／秒）
 constexpr int   RAIN_STREAK_LEN[]  = {2, 3, 5};              // 雨絲長度（列）；建議不小於「每幀位移」= 速度 / FPS
 constexpr int   RAIN_LAYER_SHARE_PERCENT[] = {45, 35, 20};   // 各層佔雨滴總數的百分比（加起來 100）
 constexpr float RAIN_SPEED_JITTER = 0.1f;                     // 每滴速度的隨機偏差（±10%）
@@ -29,9 +30,10 @@ constexpr float RAIN_SPEED_JITTER = 0.1f;                     // 每滴速度的
 constexpr float RAIN_DENSITY_LEVELS[] = {0.015f, 0.04f, 0.09f};
 constexpr int   RAIN_DEFAULT_DENSITY_LEVEL = 1;
 
-// 風力 = 1 時雨絲的斜率（橫向幾格 / 縱向幾列）。終端機的格子約 1:2（寬:高），
-// 所以 0.5 約等於 '\' 字元本身的傾斜角，再大就會比字元更斜。
-constexpr float RAIN_MAX_SLANT = 1.6f;
+// 風對雨的影響：雨滴的橫向速度 = 側風風速 × RAIN_WIND_FOLLOW（1 = 完全跟著風走）。
+// 落下的垂直速度不受風影響；雨絲的斜率（橫向幾格 / 縱向幾列）由「側風風速」和「最近一層的落速」
+// 自動換算（見 core/world.h），不需要另外設定。終端機格子約 1:2，斜率 0.5 約等於 '\' 字元本身的傾斜角。
+constexpr float RAIN_WIND_FOLLOW = 1.0f;
 // 實際斜率小於此值時畫成直線，否則畫成 '/' 或 '\'
 constexpr float RAIN_VERTICAL_THRESHOLD = 0.2f;
 // 垂直雨絲的字元：遠、中、近（¦ 是 U+00A6，窄寬度、各字型都有，用來表現遠處較淡的細絲）
@@ -73,7 +75,7 @@ public:
 
     void update(float dt) override {
         if (width_ <= 0 || height_ <= 0) return;
-        const float slant = wind_.cur * RAIN_MAX_SLANT;
+        const float slant = currentSlant();
         const float w = static_cast<float>(width_);
         for (int l = 0; l < LAYERS; ++l) {
             const float len = static_cast<float>(RAIN_STREAK_LEN[l]);
@@ -91,7 +93,7 @@ public:
 
     void draw(Cell* grid, int w, int h, const Rect&) override {
         if (w <= 0 || h <= 0) return;
-        const float slant = wind_.cur * RAIN_MAX_SLANT;
+        const float slant = currentSlant();
         const bool vertical = std::fabs(slant) < RAIN_VERTICAL_THRESHOLD;
         // 風往右吹，雨往右下落，雨絲從左上連到右下 → '\'；往左吹則是 '/'
         const uint16_t slantGlyph = static_cast<uint16_t>(slant > 0.0f ? '\\' : '/');
@@ -115,7 +117,7 @@ public:
     }
 
     bool onKey(int key) override {
-        if (wind_.handleKey(key)) return false;            // ← → ↑ ↓：風向、風速（風的狀態共用）
+        if (wind_.handleKey(key)) return false;            // ← →：風向（風的狀態與 Snow 共用）
         if (key == 'X') {                                  // X：密度循環
             densityLevel_ = (densityLevel_ + 1) % DENSITY_LEVEL_COUNT;
             for (int l = 0; l < LAYERS; ++l)
@@ -140,6 +142,13 @@ private:
 
     static uint8_t headColor(int layer) { return static_cast<uint8_t>(PAL_SCENE_0 + 2 * layer); }
     static uint8_t tailColor(int layer) { return static_cast<uint8_t>(PAL_SCENE_0 + 2 * layer + 1); }
+
+    // 目前雨絲的斜率（橫向格 / 縱向列，帶正負號，往右為正）：
+    // 側風速度換成「列／秒」，除以最近一層的落速得到視覺上的 tanθ，再乘 CELL_ASPECT 換成格數
+    float currentSlant() const {
+        const float windRowsPerSec = wind_.speedMps() * RAIN_WIND_FOLLOW * ROWS_PER_METER;
+        return windRowsPerSec / RAIN_FALL_SPEED[LAYERS - 1] * CELL_ASPECT;
+    }
 
     struct Drop {
         float x = 0.0f, y = 0.0f; // 頭部位置（格子座標；格子 c 涵蓋 [c, c+1)），y 可為負（還在畫面上方）
