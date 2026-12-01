@@ -34,6 +34,14 @@ struct Rect {
 // 方向鍵的代碼：刻意放在字元範圍之外，才不會和一般按鍵撞在一起
 enum Key : int { K_UP = 0x1000, K_DOWN, K_LEFT, K_RIGHT };
 
+// 系統讀數：由平台層（platform/）取樣、餵給中央看板顯示。看板本身不碰任何系統 API。
+struct SysInfo {
+    int cpuPercent = 0;   // 0 ~ 100
+    int ramPercent = 0;   // 0 ~ 100
+    int year = 1970, month = 1, day = 1;      // 本地時間
+    int hour = 0, minute = 0, second = 0;
+};
+
 // 陣列長度（編譯期常數）。檔位與層數一律用它從參數陣列推導，程式裡不寫死 3。
 template <typename T, std::size_t N>
 constexpr int countOf(const T (&)[N]) { return static_cast<int>(N); }
