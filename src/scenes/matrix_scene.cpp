@@ -1,5 +1,4 @@
-// Matrix 文字雨場景。
-// 可調參數、類別與字元集都在這個檔案裡；外部只透過 makeMatrixScene() 取得場景。
+// Matrix 文字雨場景。參數與類別都在本檔，對外只有工廠函式 makeMatrixScene()（見 docs/DESIGN.md §4、§7）。
 #include "scenes/factories.h"
 
 #include <algorithm>

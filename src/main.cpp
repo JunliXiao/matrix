@@ -1,25 +1,6 @@
-// ============================================================
-//  main.cpp — 外殼：主迴圈、全域按鍵、場景切換
-//
-//  架構分成四塊，彼此只透過 core/ 裡的幾個小型別溝通：
-//
-//    平台層  platform/：主控台、鍵盤、影格計時、CPU / RAM / 時間取樣
-//            介面是 platform.h，目前只有 Windows 實作；整個專案只有實作檔會碰作業系統 API
-//    輸出層  core/renderer.*：格子網格與差異比對，只產生要輸出的字串
-//    面板層  core/info_panel.*：中央資訊看板，由外殼在場景畫完之後疊上去
-//    模擬層  scenes/ 底下每個場景一個檔案，各自決定每一格該顯示什麼、處理自己專屬的按鍵
-//
-//  按鍵：
-//    全域（外殼處理）  Enter 看板開關 ／ A、S 上一個、下一個場景（循環）／ Q、Esc 離開
-//    Matrix 場景       Space 換配色 ／ Z 落速 ／ X 密度（皆循環）
-//    Rain / Snow 場景  ← → 風向（吹向左 / 無 / 吹向右，不循環）
-//                      X 密度（循環；數量與亮度都是漸進地變化，不會突然冒出或消失）
-//                      風向兩個場景共用，切換場景時保持不變；風速與落下斜度的換算見 core/wind.cpp、core/world.h
-//  其餘按鍵一律轉交給目前的場景，場景不認得的就忽略。
-//  目錄（皆在 src/ 底下）：core/（型別、Scene 介面、風、小工具、Renderer、InfoPanel）、
-//        platform/（作業系統相關）、scenes/（各場景與場景清單）。
-//  編譯：在專案根目錄執行 build.bat（自動收集 src/ 底下所有 .cpp）。
-// ============================================================
+// main.cpp — 外殼：主迴圈、全域按鍵、場景切換。
+// 整體設計（分層、一幀的流程、按鍵歸屬）見 docs/DESIGN.md；下面主迴圈的步驟編號對應 §2。
+// 編譯：在專案根目錄執行 build.bat。
 
 #include <cstddef>
 #include <cstdlib>
@@ -55,7 +36,7 @@ int main() {
 
     Wind wind; // 風：Rain、Snow 共用，由外殼持有
 
-    std::vector<std::unique_ptr<Scene>> scenes = makeAllScenes(wind);   // 新增場景只需要動 scenes/
+    std::vector<std::unique_ptr<Scene>> scenes = makeAllScenes(wind);
     size_t sceneIdx = 0;
 
     Renderer renderer;
@@ -74,7 +55,7 @@ int main() {
     };
 
     while (true) {
-        // 1. 偵測鍵盤按鍵（無需按 Enter，非阻塞式偵測）
+        // 1. 輸入
         if (console.keyAvailable()) {
             const int key = console.readKey();
             if (key == '\r') {                          // Enter：看板開關
@@ -89,7 +70,7 @@ int main() {
             }
         }
 
-        // 2. 動態取得目前終端機視窗大小（支援即時拉大縮小 RWD）
+        // 2. 視窗大小（變了就重新配置，支援即時縮放）
         int curW = width, curH = height;
         console.querySize(curW, curH);
         if (curW != width || curH != height) {
@@ -100,7 +81,7 @@ int main() {
             scenes[sceneIdx]->resize(width, height);
         }
 
-        // 3. 組出這一幀：場景先畫，看板再疊上去
+        // 3. 組出這一幀：看板保留區 → 清空格子 → 場景繪製 → 看板疊上
         Scene& scene = *scenes[sceneIdx];
         const Rect reserved = panel.refresh(width, height, sampler.sample());
         Cell* grid = renderer.beginFrame();

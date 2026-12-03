@@ -1,6 +1,5 @@
 // 各場景的工廠函式，只給 scenes/ 內部使用；外部請用 scenes.h 的 makeAllScenes()。
-// 新增場景：寫一個 xxx_scene.cpp 定義它的工廠函式、在這裡加一行宣告、
-// 再到 scenes.cpp 的 makeAllScenes() 加一行。主程式完全不用改。
+// 新增場景的步驟見 docs/DESIGN.md §4。
 #pragma once
 
 #include <memory>

@@ -1,5 +1,4 @@
-// Snow 雪場景。
-// 可調參數、類別與字元集都在這個檔案裡；外部只透過 makeSnowScene() 取得場景。
+// Snow 雪場景。參數與類別都在本檔，對外只有工廠函式 makeSnowScene()（見 docs/DESIGN.md §4、§7）。
 #include "scenes/factories.h"
 
 #include <algorithm>
@@ -20,8 +19,7 @@
 namespace {
 
 // ---- 可調參數 ----
-// 景深層由遠到近（近的畫在上面）。層數 = 這一區第一個陣列的長度；
-// 所有「每層一個值」的陣列長度必須一致，不一致編譯時會報錯。
+// 景深層由遠到近；層數由第一個陣列的長度決定，所有「每層一個值」的陣列長度須一致（見 docs/DESIGN.md §7）。
 constexpr float SNOW_FALL_SPEED[] = {2.5f, 4.5f, 7.0f};      // 落下速度（列／秒），固定不可調；最近一層 ÷ ROWS_PER_METER = 自然落速（約 1 公尺／秒）
 constexpr float SNOW_SPEED_JITTER = 0.25f;                    // 每片速度的隨機偏差（±25%）
 constexpr int   SNOW_LAYER_SHARE_PERCENT[] = {50, 33, 17};   // 各層佔雪花總數的百分比（加起來 100）
@@ -35,19 +33,15 @@ constexpr float SNOW_SWAY_FREQ_MAX = 2.0f;
 constexpr float SNOW_DENSITY_LEVELS[] = {0.012f, 0.03f, 0.07f};
 constexpr int   SNOW_DEFAULT_DENSITY_LEVEL = 1;
 
-// 風對雪的影響：雪花的橫向速度 = 側風風速 × SNOW_WIND_FOLLOW（1 = 完全跟著風走）。
-// 落下的垂直速度不受風影響。雪的自然落速慢（最近一層約 1 公尺／秒），所以同樣的風，
-// 雪會比雨飄得斜得多，不需要另外設定。遠處的層依落速比例縮小橫向速度（視差，見 core/world.h）。
+// 雪花的橫向速度 = 側風風速 × SNOW_WIND_FOLLOW（1 = 完全跟著風走）；垂直速度不受風影響。
+// 雪的自然落速慢，同一陣風下比雨飄得斜得多；遠層的橫向速度依落速比例縮小（見 docs/DESIGN.md §6）。
 constexpr float SNOW_WIND_FOLLOW = 1.0f;
 
 // 雪花字元（Unicode 碼點）：每列一層（由遠到近），每片雪生成時從該列隨機挑一個，之後不變。
 // 每列最多 6 個，不足的自動補 0（0 代表這一列結束，所以字元本身不可為 0）。
-// 預設只用 ASCII：寬度一定是 1 格、每種字型都有。想換更像雪花的字元，請先確認三件事：
-//   1. 寬度：East Asian「Ambiguous」字元（如 U+00B7 · 、U+2022 • 、U+00B0 °）
-//      在中日韓區域設定的 conhost 可能被當成 2 格，後面整行都會錯位；
-//   2. 字型涵蓋：conhost 的字型回退比 Windows Terminal 弱，缺字會變方框或寬度不同；
-//   3. emoji 呈現：U+2744 ❄ 之類可能被換成彩色 emoji 字型，不吃前景色。
-// 候選：U+2219 ∙（寬度為中性，Consolas 有）。請在 conhost 與 Windows Terminal 都實際看過再採用。
+// 預設只用 ASCII（寬度一定是 1 格）。換更像雪花的字元前，先讀 docs/DESIGN.md §3 的字元寬度規則
+// （例如 U+00B7、U+2022、U+00B0 屬 Ambiguous，U+2744 ❄ 可能變成 emoji），並在 conhost 與 Windows Terminal 都實際看過。
+// 候選：U+2219 ∙（寬度為中性，Consolas 有）。
 constexpr uint16_t SNOW_GLYPHS[][6] = {
     {'.'},        // 遠
     {'+', '*'},   // 中
@@ -56,9 +50,8 @@ constexpr uint16_t SNOW_GLYPHS[][6] = {
 
 // 雪花顏色（xterm 256 色編號）：遠 → 近由暗灰到亮白
 constexpr int SNOW_COLOR[] = {245, 250, 231};
-// X 鍵切換密度時的過渡：雪花數量在 SNOW_DENSITY_TRANSITION_SECONDS 秒內平滑增減（約完成 95%），
-// 新出現的雪花由暗漸亮、消失的由亮漸暗（SNOW_FADE_SECONDS 秒），不會突然冒出或消失。
-// 淡入淡出靠把顏色調暗實現；SNOW_FADE_STEPS 是亮度檔位數（越多越細緻，佔用的調色盤色位也越多）。
+// 密度切換的過渡（策略見 docs/DESIGN.md §8）：數量在 SNOW_DENSITY_TRANSITION_SECONDS 秒內趨近目標（約 95%），
+// 單一雪花的淡入淡出時間是 SNOW_FADE_SECONDS；SNOW_FADE_STEPS 是亮度檔位數（越多越細緻，佔用的色位也越多）。
 constexpr float SNOW_DENSITY_TRANSITION_SECONDS = 3.0f;
 constexpr float SNOW_FADE_SECONDS = 1.2f;
 constexpr int   SNOW_FADE_STEPS = 5;
@@ -78,7 +71,7 @@ static_assert(snowGlyphRowsNonEmpty(), "every row of SNOW_GLYPHS needs at least 
 class SnowScene : public Scene {
 public:
     explicit SnowScene(Wind& wind) : wind_(wind) {
-        // 調色盤：面板邊框、面板文字，加上每層一個色位。每個色碼都自帶完整屬性（以 0 開頭）
+        // 調色盤：看板邊框、看板文字，加上每層 × 亮度檔位的色位
         colors_[0] = sgr256(SNOW_PANEL_BORDER_COLOR, true);
         colors_[1] = sgr256(SNOW_PANEL_TEXT_COLOR, true);
         pal_[PAL_PANEL_BORDER] = colors_[0].c_str();

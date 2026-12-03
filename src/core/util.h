@@ -40,8 +40,7 @@ inline void appendCursorPos(std::string& s, int row, int col) {
 // 0 ~ 1 之間的隨機浮點數
 inline float frand() { return static_cast<float>(std::rand()) / static_cast<float>(RAND_MAX); }
 
-// 完整自帶屬性的前景色（xterm 256 色）：先 0 重置，再設色（bold = true 時加粗）。
-// 以 0 開頭代表不依賴前一格留下的粗體狀態，差異比對輸出時不受格子順序影響。
+// 自帶完整屬性的前景色（xterm 256 色）：以 0 開頭先重置，不受前一格狀態影響（見 docs/DESIGN.md §3）。bold = true 時加粗。
 inline std::string sgr256(int color256, bool bold) {
     std::string s = bold ? "\x1B[0;1;38;5;" : "\x1B[0;38;5;";
     appendInt(s, color256);

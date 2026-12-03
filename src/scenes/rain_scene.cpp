@@ -1,5 +1,4 @@
-// Rain 雨場景。
-// 可調參數、類別與字元集都在這個檔案裡；外部只透過 makeRainScene() 取得場景。
+// Rain 雨場景。參數與類別都在本檔，對外只有工廠函式 makeRainScene()（見 docs/DESIGN.md §4、§7）。
 #include "scenes/factories.h"
 
 #include <algorithm>
@@ -20,8 +19,7 @@
 namespace {
 
 // ---- 可調參數 ----
-// 景深層由遠到近（近的畫在上面）。層數 = 這一區第一個陣列的長度；
-// 所有「每層一個值」的陣列長度必須一致，不一致編譯時會報錯。
+// 景深層由遠到近；層數由第一個陣列的長度決定，所有「每層一個值」的陣列長度須一致（見 docs/DESIGN.md §7）。
 constexpr float RAIN_FALL_SPEED[]  = {18.0f, 28.0f, 40.0f};  // 落下速度（列／秒），固定不可調；最近一層 ÷ ROWS_PER_METER = 自然落速（約 6 公尺／秒）
 constexpr int   RAIN_STREAK_LEN[]  = {2, 3, 5};              // 雨絲長度（列）；建議不小於「每幀位移」= 速度 / FPS
 constexpr int   RAIN_LAYER_SHARE_PERCENT[] = {45, 35, 20};   // 各層佔雨滴總數的百分比（加起來 100）
@@ -31,9 +29,8 @@ constexpr float RAIN_SPEED_JITTER = 0.1f;                     // 每滴速度的
 constexpr float RAIN_DENSITY_LEVELS[] = {0.015f, 0.04f, 0.09f};
 constexpr int   RAIN_DEFAULT_DENSITY_LEVEL = 1;
 
-// 風對雨的影響：雨滴的橫向速度 = 側風風速 × RAIN_WIND_FOLLOW（1 = 完全跟著風走）。
-// 落下的垂直速度不受風影響；雨絲的斜率（橫向幾格 / 縱向幾列）由「側風風速」和「最近一層的落速」
-// 自動換算（見 core/world.h），不需要另外設定。終端機格子約 1:2，斜率 0.5 約等於 '\' 字元本身的傾斜角。
+// 雨滴的橫向速度 = 側風風速 × RAIN_WIND_FOLLOW（1 = 完全跟著風走）；垂直速度不受風影響。
+// 雨絲斜率由側風風速與近層落速自動換算（見 docs/DESIGN.md §6）；斜率 0.5 約等於 '\' 字元本身的傾斜角。
 constexpr float RAIN_WIND_FOLLOW = 1.0f;
 // 實際斜率小於此值時畫成直線，否則畫成 '/' 或 '\'
 constexpr float RAIN_VERTICAL_THRESHOLD = 0.2f;
@@ -43,9 +40,8 @@ constexpr uint16_t RAIN_VERTICAL_GLYPH[] = {0x00A6, '|', '|'};
 // 雨絲顏色（xterm 256 色編號）：每層一組，頭部較亮、尾巴較暗
 constexpr int RAIN_HEAD_COLOR[] = {31, 39, 117};
 constexpr int RAIN_TAIL_COLOR[] = {24, 32, 39};
-// X 鍵切換密度時的過渡：雨滴數量在 RAIN_DENSITY_TRANSITION_SECONDS 秒內平滑增減（約完成 95%），
-// 新出現的雨滴由暗漸亮、消失的由亮漸暗（RAIN_FADE_SECONDS 秒），不會突然冒出或消失。
-// 淡入淡出靠把顏色調暗實現，所以很暗的階段會偏灰；RAIN_FADE_STEPS 是亮度檔位數（越多越細緻，佔用的調色盤色位也越多）。
+// 密度切換的過渡（策略見 docs/DESIGN.md §8）：數量在 RAIN_DENSITY_TRANSITION_SECONDS 秒內趨近目標（約 95%），
+// 單一雨滴的淡入淡出時間是 RAIN_FADE_SECONDS；RAIN_FADE_STEPS 是亮度檔位數（越多越細緻，佔用的色位也越多）。
 constexpr float RAIN_DENSITY_TRANSITION_SECONDS = 1.5f;
 constexpr float RAIN_FADE_SECONDS = 0.6f;
 constexpr int   RAIN_FADE_STEPS = 5;
@@ -56,8 +52,7 @@ constexpr int RAIN_PANEL_TEXT_COLOR   = 159;        // 中央看板：文字
 class RainScene : public Scene {
 public:
     explicit RainScene(Wind& wind) : wind_(wind) {
-        // 調色盤：每層兩個色位（頭部、尾巴）加上面板的邊框與文字。
-        // 每個色碼都以 0 開頭、自帶完整屬性，不依賴前一格留下的粗體狀態。
+        // 調色盤：每層兩個色位（頭部、尾巴）× 亮度檔位，加上看板的邊框與文字
         colors_[0] = sgr256(RAIN_PANEL_BORDER_COLOR, true);
         colors_[1] = sgr256(RAIN_PANEL_TEXT_COLOR, true);
         pal_[PAL_PANEL_BORDER] = colors_[0].c_str();

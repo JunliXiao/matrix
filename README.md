@@ -7,7 +7,7 @@
 
     build.bat
 
-會自動收集 `src\` 底下所有 `.cpp`，輸出 `build\matrix.exe`。`info.o` 放在專案根目錄。
+會自動收集 `src\` 底下所有 `.cpp`，輸出 `build\matrix.exe`。`info.rc` 與 `info.o` 由本機自備（不在版控裡），`info.o` 放在專案根目錄。
 
 ## 按鍵
 | 範圍 | 按鍵 | 作用 |
@@ -21,7 +21,11 @@
 | Rain / Snow | ← → | 風向：吹向左 / 無 / 吹向右（不循環；兩個場景共用） |
 | Rain / Snow | X | 密度（循環；數量與亮度漸進變化） |
 
+## 設計
+整體設計的規則、合約與決策理由見 [docs/DESIGN.md](docs/DESIGN.md)。
+
 ## 目錄
+    docs/DESIGN.md        設計規格
     src/
       main.cpp            外殼：主迴圈、全域按鍵、場景切換
       core/               型別、Scene 介面、風、小工具、Renderer、InfoPanel（不依賴任何平台）

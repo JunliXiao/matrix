@@ -1,7 +1,5 @@
-// 面板層：中央資訊看板。
-// 每幀的流程：refresh() 取得「保留區」→ 場景畫它自己的 → draw() 把看板疊上去。
-// 看板顏色不在這裡決定：邊框用 PAL_PANEL_BORDER、文字用 PAL_PANEL_TEXT，由目前場景的調色盤給值。
-// 看板不碰任何系統 API：CPU / RAM / 時間由平台層取樣後以 SysInfo 傳進來。
+// 面板層：中央資訊看板（見 docs/DESIGN.md §2）。顏色由目前場景的調色盤提供，
+// CPU / RAM / 時間由平台層以 SysInfo 傳入。
 #pragma once
 
 #include <string>

@@ -1,20 +1,17 @@
-// 共用型別：輸出層、面板層與場景之間的「合約」。不含任何平台相關的東西。
+// 共用型別（輸出層、面板層與場景之間的合約，見 docs/DESIGN.md §3）。不含任何平台相關的東西。
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
 
-// 調色盤編號：Cell.color 存的是「目前場景調色盤」的索引，輸出時才換成實際的跳脫序列。
-// 0 保留給空白格；1、2 是中央面板用的固定色位（每個場景都要填）；3 起由場景自行使用。
+// 調色盤編號：Cell.color 是調色盤索引。0 = 空白格、1 與 2 = 看板邊框與文字（每個場景都要填）、3 起由場景使用。
 constexpr uint8_t PAL_NONE         = 0;
 constexpr uint8_t PAL_PANEL_BORDER = 1;
 constexpr uint8_t PAL_PANEL_TEXT   = 2;
 constexpr uint8_t PAL_SCENE_0      = 3;
 constexpr int     PAL_SIZE         = 64;            // 調色盤陣列長度（淡入淡出每個亮度檔位都要一個色位）
 
-// 畫面上的一個格子：只記「顯示什麼、用哪種顏色」。
-//   glyph: Unicode 碼點（僅限 BMP，且不可是代理對 D800–DFFF）；0 = 空白
-//   color: 調色盤索引（見上）
+// 畫面上的一個格子。glyph：BMP 碼點（0 = 空白，不可是代理對 D800–DFFF）；color：調色盤索引。
 struct Cell {
     uint16_t glyph = 0;
     uint8_t  color = PAL_NONE;
@@ -34,7 +31,7 @@ struct Rect {
 // 方向鍵的代碼：刻意放在字元範圍之外，才不會和一般按鍵撞在一起
 enum Key : int { K_UP = 0x1000, K_DOWN, K_LEFT, K_RIGHT };
 
-// 系統讀數：由平台層（platform/）取樣、餵給中央看板顯示。看板本身不碰任何系統 API。
+// 系統讀數：由平台層取樣，餵給中央看板顯示。
 struct SysInfo {
     int cpuPercent = 0;   // 0 ~ 100
     int ramPercent = 0;   // 0 ~ 100
@@ -42,6 +39,6 @@ struct SysInfo {
     int hour = 0, minute = 0, second = 0;
 };
 
-// 陣列長度（編譯期常數）。檔位與層數一律用它從參數陣列推導，程式裡不寫死 3。
+// 陣列長度（編譯期常數）：檔位與層數由參數陣列推導，不寫死數字（見 docs/DESIGN.md §7）。
 template <typename T, std::size_t N>
 constexpr int countOf(const T (&)[N]) { return static_cast<int>(N); }

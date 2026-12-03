@@ -1,7 +1,5 @@
-// 平台層的介面：主控台輸入輸出、影格計時、系統讀數取樣。
-// 這個標頭與作業系統無關（刻意不含任何平台型別）；目前的實作是 platform_win32.cpp，
-// 整個專案只有它會 include windows.h / conio.h / mmsystem.h。要支援其他平台，新增一個實作檔即可。
-// 其餘部分（core/、scenes/、主程式）完全不依賴任何平台 API。
+// 平台層的介面：主控台輸入輸出、影格計時、系統讀數取樣（規則見 docs/DESIGN.md §1）。
+// 與作業系統無關（不含任何平台型別）；目前的實作是 platform_win32.cpp。
 #pragma once
 
 #include <cstddef>
@@ -45,8 +43,7 @@ public:
     // fps：目標畫面更新率；maxDt：單幀時間上限（秒），避免視窗被卡住後模擬瞬間跳太遠
     FrameClock(int fps, float maxDt);
 
-    // 距離上一次呼叫經過的時間（秒），並套用 maxDt 上限。
-    // 模擬依「實際經過的時間」前進，不論終端機顯示得快或慢，速度都一樣
+    // 距離上一次呼叫經過的秒數，套用 maxDt 上限
     float consumeDt();
 
     // 睡到下一幀的預定時間；這一幀花多久就少睡多久，節奏才會穩
