@@ -1,6 +1,7 @@
 // 場景與輸出層共用的小工具：UTF-8 / 游標序列的字串組裝、隨機數、色碼。
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <string>
@@ -46,4 +47,49 @@ inline std::string sgr256(int color256, bool bold) {
     appendInt(s, color256);
     s += 'm';
     return s;
+}
+
+// ---- xterm 256 色：把顏色按亮度比例調暗（淡入淡出用）----
+struct Rgb { int r, g, b; };
+
+// 16~255 是固定的（6×6×6 色立方 + 24 階灰階）；0~15 隨終端機設定而異，這裡用常見的近似值
+inline Rgb xterm256ToRgb(int c) {
+    static const int kLevels[6] = {0, 95, 135, 175, 215, 255};
+    static const Rgb kSystem[16] = {{0, 0, 0}, {128, 0, 0}, {0, 128, 0}, {128, 128, 0}, {0, 0, 128}, {128, 0, 128},
+                                    {0, 128, 128}, {192, 192, 192}, {128, 128, 128}, {255, 0, 0}, {0, 255, 0},
+                                    {255, 255, 0}, {0, 0, 255}, {255, 0, 255}, {0, 255, 255}, {255, 255, 255}};
+    if (c >= 232) { const int v = 8 + (c - 232) * 10; return {v, v, v}; }
+    if (c >= 16) { const int i = c - 16; return {kLevels[i / 36], kLevels[(i / 6) % 6], kLevels[i % 6]}; }
+    return kSystem[c < 0 ? 0 : c];
+}
+
+// 找最接近的 256 色編號（色立方與灰階各找一個，取距離較小的；很暗的顏色多半會落在灰階）
+inline int rgbToXterm256(Rgb c) {
+    static const int kLevels[6] = {0, 95, 135, 175, 215, 255};
+    auto nearestLevel = [](int v) {
+        int best = 0;
+        for (int i = 1; i < 6; ++i)
+            if (std::abs(v - kLevels[i]) < std::abs(v - kLevels[best])) best = i;
+        return best;
+    };
+    const int ri = nearestLevel(c.r), gi = nearestLevel(c.g), bi = nearestLevel(c.b);
+    const int cubeIdx = 16 + 36 * ri + 6 * gi + bi;
+    const int dr = c.r - kLevels[ri], dg = c.g - kLevels[gi], db = c.b - kLevels[bi];
+    const int cubeDist = dr * dr + dg * dg + db * db;
+
+    const int avg = (c.r + c.g + c.b) / 3;
+    const int step = std::max(0, std::min(23, (avg - 8 + 5) / 10));   // 四捨五入到最近的灰階
+    const int gv = 8 + 10 * step;
+    const int grayDist = (c.r - gv) * (c.r - gv) + (c.g - gv) * (c.g - gv) + (c.b - gv) * (c.b - gv);
+    return grayDist < cubeDist ? 232 + step : cubeIdx;
+}
+
+// 把 color（xterm 256 色編號）調成原亮度的 factor 倍（0 ~ 1）。factor >= 1 時原樣回傳。
+inline int fadeXterm256(int color, float factor) {
+    if (factor >= 1.0f) return color;
+    if (factor < 0.0f) factor = 0.0f;
+    const Rgb c = xterm256ToRgb(color);
+    return rgbToXterm256({static_cast<int>(static_cast<float>(c.r) * factor + 0.5f),
+                          static_cast<int>(static_cast<float>(c.g) * factor + 0.5f),
+                          static_cast<int>(static_cast<float>(c.b) * factor + 0.5f)});
 }

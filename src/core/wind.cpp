@@ -1,10 +1,10 @@
 // 風的實作與參數。
-#include "wind.h"
+#include "core/wind.h"
 
 #include <algorithm>
 #include <cmath>
 
-#include "types.h"
+#include "core/types.h"
 
 namespace {
 

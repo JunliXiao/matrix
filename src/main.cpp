@@ -1,10 +1,10 @@
 // ============================================================
-//  matrix.cpp — 外殼：主迴圈、全域按鍵、場景切換
+//  main.cpp — 外殼：主迴圈、全域按鍵、場景切換
 //
 //  架構分成四塊，彼此只透過 core/ 裡的幾個小型別溝通：
 //
-//    平台層  platform/win32.*：主控台、鍵盤、影格計時、CPU / RAM / 時間取樣
-//            整個專案只有這裡會碰 Win32
+//    平台層  platform/：主控台、鍵盤、影格計時、CPU / RAM / 時間取樣
+//            介面是 platform.h，目前只有 Windows 實作；整個專案只有實作檔會碰作業系統 API
 //    輸出層  core/renderer.*：格子網格與差異比對，只產生要輸出的字串
 //    面板層  core/info_panel.*：中央資訊看板，由外殼在場景畫完之後疊上去
 //    模擬層  scenes/ 底下每個場景一個檔案，各自決定每一格該顯示什麼、處理自己專屬的按鍵
@@ -13,12 +13,12 @@
 //    全域（外殼處理）  Enter 看板開關 ／ A、S 上一個、下一個場景（循環）／ Q、Esc 離開
 //    Matrix 場景       Space 換配色 ／ Z 落速 ／ X 密度（皆循環）
 //    Rain / Snow 場景  ← → 風向（吹向左 / 無 / 吹向右，不循環）
-//                      X 密度（循環）
+//                      X 密度（循環；數量與亮度都是漸進地變化，不會突然冒出或消失）
 //                      風向兩個場景共用，切換場景時保持不變；風速與落下斜度的換算見 core/wind.cpp、core/world.h
 //  其餘按鍵一律轉交給目前的場景，場景不認得的就忽略。
-//  目錄：core/（型別、Scene 介面、風、小工具、Renderer、InfoPanel）、
-//        platform/（Win32）、scenes/（各場景）。
-//  編譯時要列出所有 .cpp（見 build.bat）。
+//  目錄（皆在 src/ 底下）：core/（型別、Scene 介面、風、小工具、Renderer、InfoPanel）、
+//        platform/（作業系統相關）、scenes/（各場景與場景清單）。
+//  編譯：在專案根目錄執行 build.bat（自動收集 src/ 底下所有 .cpp）。
 // ============================================================
 
 #include <cstddef>
@@ -32,7 +32,7 @@
 #include "core/scene.h"
 #include "core/types.h"
 #include "core/wind.h"
-#include "platform/win32.h"
+#include "platform/platform.h"
 #include "scenes/scenes.h"
 
 // ============================================================
@@ -55,10 +55,7 @@ int main() {
 
     Wind wind; // 風：Rain、Snow 共用，由外殼持有
 
-    std::vector<std::unique_ptr<Scene>> scenes;
-    scenes.push_back(makeMatrixScene());
-    scenes.push_back(makeRainScene(wind));
-    scenes.push_back(makeSnowScene(wind));
+    std::vector<std::unique_ptr<Scene>> scenes = makeAllScenes(wind);   // 新增場景只需要動 scenes/
     size_t sceneIdx = 0;
 
     Renderer renderer;

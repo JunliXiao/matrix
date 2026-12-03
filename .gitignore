@@ -1,2 +1,3 @@
-info.*
+build/
 *.exe
+info.*

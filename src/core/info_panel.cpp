@@ -1,4 +1,4 @@
-#include "info_panel.h"
+#include "core/info_panel.h"
 
 #include <algorithm>
 #include <cstddef>

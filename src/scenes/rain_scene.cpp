@@ -1,6 +1,6 @@
 // Rain 雨場景。
 // 可調參數、類別與字元集都在這個檔案裡；外部只透過 makeRainScene() 取得場景。
-#include "scenes.h"
+#include "scenes/factories.h"
 
 #include <algorithm>
 #include <cmath>
@@ -10,11 +10,12 @@
 #include <string>
 #include <vector>
 
-#include "../core/scene.h"
-#include "../core/types.h"
-#include "../core/util.h"
-#include "../core/wind.h"
-#include "../core/world.h"
+#include "core/scene.h"
+#include "core/types.h"
+#include "core/population.h"
+#include "core/util.h"
+#include "core/wind.h"
+#include "core/world.h"
 
 namespace {
 
@@ -42,6 +43,13 @@ constexpr uint16_t RAIN_VERTICAL_GLYPH[] = {0x00A6, '|', '|'};
 // 雨絲顏色（xterm 256 色編號）：每層一組，頭部較亮、尾巴較暗
 constexpr int RAIN_HEAD_COLOR[] = {31, 39, 117};
 constexpr int RAIN_TAIL_COLOR[] = {24, 32, 39};
+// X 鍵切換密度時的過渡：雨滴數量在 RAIN_DENSITY_TRANSITION_SECONDS 秒內平滑增減（約完成 95%），
+// 新出現的雨滴由暗漸亮、消失的由亮漸暗（RAIN_FADE_SECONDS 秒），不會突然冒出或消失。
+// 淡入淡出靠把顏色調暗實現，所以很暗的階段會偏灰；RAIN_FADE_STEPS 是亮度檔位數（越多越細緻，佔用的調色盤色位也越多）。
+constexpr float RAIN_DENSITY_TRANSITION_SECONDS = 1.5f;
+constexpr float RAIN_FADE_SECONDS = 0.6f;
+constexpr int   RAIN_FADE_STEPS = 5;
+
 constexpr int RAIN_PANEL_BORDER_COLOR = 39;         // 中央看板：邊框
 constexpr int RAIN_PANEL_TEXT_COLOR   = 159;        // 中央看板：文字
 
@@ -55,10 +63,15 @@ public:
         pal_[PAL_PANEL_BORDER] = colors_[0].c_str();
         pal_[PAL_PANEL_TEXT]   = colors_[1].c_str();
         for (int l = 0; l < LAYERS; ++l) {
-            colors_[2 + 2 * l]     = sgr256(RAIN_HEAD_COLOR[l], false);
-            colors_[2 + 2 * l + 1] = sgr256(RAIN_TAIL_COLOR[l], false);
-            pal_[headColor(l)] = colors_[2 + 2 * l].c_str();
-            pal_[tailColor(l)] = colors_[2 + 2 * l + 1].c_str();
+            for (int k = 0; k < RAIN_FADE_STEPS; ++k) {     // 亮度由暗到亮；最後一檔是原色
+                const float f = static_cast<float>(k + 1) / static_cast<float>(RAIN_FADE_STEPS);
+                std::string& head = colors_[2 + (2 * l) * RAIN_FADE_STEPS + k];
+                std::string& tail = colors_[2 + (2 * l + 1) * RAIN_FADE_STEPS + k];
+                head = sgr256(fadeXterm256(RAIN_HEAD_COLOR[l], f), false);
+                tail = sgr256(fadeXterm256(RAIN_TAIL_COLOR[l], f), false);
+                pal_[rainColor(l, 0, k)] = head.c_str();
+                pal_[rainColor(l, 1, k)] = tail.c_str();
+            }
         }
     }
 
@@ -70,7 +83,7 @@ public:
         width_ = w;
         height_ = h;
         for (int l = 0; l < LAYERS; ++l)
-            adjustLayer(l, /*rescatter=*/true); // 開場就已經在下雨：粒子散佈在整個畫面
+            rescatterLayer(l); // 開場就已經在下雨：粒子散佈在整個畫面（不經過過渡）
     }
 
     void update(float dt) override {
@@ -78,6 +91,9 @@ public:
         const float slant = currentSlant();
         const float w = static_cast<float>(width_);
         for (int l = 0; l < LAYERS; ++l) {
+            // 密度改變時，數量平滑地趨近新的目標（穩定時什麼都不做）
+            stepPopulation(layers_[l], targetCount(l), dt, RAIN_DENSITY_TRANSITION_SECONDS, RAIN_FADE_SECONDS,
+                           pop_[l], [&](Drop& d) { spawn(d, l, /*anywhere=*/true); });
             const float len = static_cast<float>(RAIN_STREAK_LEN[l]);
             for (Drop& d : layers_[l]) {
                 const float dy = RAIN_FALL_SPEED[l] * d.speed * dt;
@@ -85,8 +101,10 @@ public:
                 d.x += slant * dy;
                 d.x = std::fmod(d.x, w);          // 橫向環繞：密度不會因為風而偏向某一側
                 if (d.x < 0.0f) d.x += w;
-                if (d.y - len >= static_cast<float>(height_))
-                    spawn(d, l, /*anywhere=*/false); // 整條雨絲都落出畫面：從頂端重新落下
+                if (d.y - len >= static_cast<float>(height_)) {
+                    if (d.dying) d.fade = 0.0f;        // 正在淡出的落出畫面就直接結束，不再重生
+                    else spawn(d, l, /*anywhere=*/false); // 整條雨絲都落出畫面：從頂端重新落下
+                }
             }
         }
     }
@@ -101,6 +119,8 @@ public:
         for (int l = 0; l < LAYERS; ++l) {                 // 由遠到近
             const uint16_t glyph = vertical ? RAIN_VERTICAL_GLYPH[l] : slantGlyph;
             for (const Drop& d : layers_[l]) {
+                const int level = fadeLevel(d.fade, RAIN_FADE_STEPS);
+                if (level < 0) continue;                   // 還沒淡入（完全透明）
                 const int headRow = static_cast<int>(std::floor(d.y - 0.5f));
                 for (int k = 0; k < RAIN_STREAK_LEN[l]; ++k) {
                     const int cy = headRow - k;            // 從頭部往上，每列一格
@@ -110,7 +130,7 @@ public:
                     int cx = static_cast<int>(std::floor(xr)) % w;
                     if (cx < 0) cx += w;
                     grid[static_cast<size_t>(cy) * w + cx] =
-                        Cell{glyph, k == 0 ? headColor(l) : tailColor(l)};
+                        Cell{glyph, rainColor(l, k == 0 ? 0 : 1, level)};
                 }
             }
         }
@@ -119,9 +139,7 @@ public:
     bool onKey(int key) override {
         if (wind_.handleKey(key)) return false;            // ← →：風向（風的狀態與 Snow 共用）
         if (key == 'X') {                                  // X：密度循環
-            densityLevel_ = (densityLevel_ + 1) % DENSITY_LEVEL_COUNT;
-            for (int l = 0; l < LAYERS; ++l)
-                adjustLayer(l, /*rescatter=*/false);       // 增加的粒子隨機出現在畫面上，減少的直接移除
+            densityLevel_ = (densityLevel_ + 1) % DENSITY_LEVEL_COUNT;   // 只改目標；實際數量在 update() 裡漸進地趕上
         }
         return false;                                      // 配色固定，不需要整幀重畫
     }
@@ -136,12 +154,16 @@ private:
     static_assert(countOf(RAIN_VERTICAL_GLYPH) == LAYERS, "RAIN_VERTICAL_GLYPH needs one entry per layer");
     static_assert(countOf(RAIN_HEAD_COLOR) == LAYERS, "RAIN_HEAD_COLOR needs one entry per layer");
     static_assert(countOf(RAIN_TAIL_COLOR) == LAYERS, "RAIN_TAIL_COLOR needs one entry per layer");
-    static_assert(PAL_SCENE_0 + 2 * LAYERS <= PAL_SIZE, "too many layers for the palette (raise PAL_SIZE)");
+    static_assert(RAIN_FADE_STEPS >= 1, "RAIN_FADE_STEPS must be at least 1");
+    static_assert(PAL_SCENE_0 + 2 * LAYERS * RAIN_FADE_STEPS <= PAL_SIZE,
+                  "too many layers / fade steps for the palette (raise PAL_SIZE)");
     static_assert(RAIN_DEFAULT_DENSITY_LEVEL >= 0 && RAIN_DEFAULT_DENSITY_LEVEL < DENSITY_LEVEL_COUNT,
                   "RAIN_DEFAULT_DENSITY_LEVEL is out of range");
 
-    static uint8_t headColor(int layer) { return static_cast<uint8_t>(PAL_SCENE_0 + 2 * layer); }
-    static uint8_t tailColor(int layer) { return static_cast<uint8_t>(PAL_SCENE_0 + 2 * layer + 1); }
+    // 調色盤索引：第 layer 層、part（0 = 頭部、1 = 尾巴）、亮度檔位 level
+    static uint8_t rainColor(int layer, int part, int level) {
+        return static_cast<uint8_t>(PAL_SCENE_0 + (2 * layer + part) * RAIN_FADE_STEPS + level);
+    }
 
     // 目前雨絲的斜率（橫向格 / 縱向列，帶正負號，往右為正）：
     // 側風速度換成「列／秒」，除以最近一層的落速得到視覺上的 tanθ，再乘 CELL_ASPECT 換成格數
@@ -153,6 +175,8 @@ private:
     struct Drop {
         float x = 0.0f, y = 0.0f; // 頭部位置（格子座標；格子 c 涵蓋 [c, c+1)），y 可為負（還在畫面上方）
         float speed = 1.0f;       // 這一滴的速度倍率（接近 1）
+        float fade = 1.0f;        // 可見度 0 ~ 1：切換密度時新的雨滴由 0 淡入，要消失的淡出到 0
+        bool  dying = false;      // 正在淡出（淡到 0 就移除，不再重生）
     };
 
     // 重新生成一滴雨。anywhere = true：散佈在整個「一輪行程」上（開場、增加密度時）；
@@ -170,12 +194,12 @@ private:
         return static_cast<size_t>(std::lround(total * RAIN_LAYER_SHARE_PERCENT[layer] / 100.0));
     }
 
-    // 讓這一層的雨滴數量符合目前的密度與視窗大小
-    void adjustLayer(int layer, bool rescatter) {
+    // 立刻把這一層重新散佈成目前密度與視窗大小對應的數量（開場、視窗縮放時用，不經過過渡）
+    void rescatterLayer(int layer) {
         std::vector<Drop>& v = layers_[layer];
+        v.clear();
+        pop_[layer] = PopulationState{};
         const size_t n = targetCount(layer);
-        if (rescatter) v.clear();
-        if (v.size() > n) v.resize(n);
         while (v.size() < n) {
             Drop d;
             spawn(d, layer, /*anywhere=*/true);
@@ -187,7 +211,8 @@ private:
     int width_ = 0, height_ = 0;
     int densityLevel_ = RAIN_DEFAULT_DENSITY_LEVEL;
     std::vector<Drop> layers_[LAYERS];
-    std::string colors_[2 + 2 * LAYERS];
+    PopulationState pop_[LAYERS];
+    std::string colors_[2 + 2 * LAYERS * RAIN_FADE_STEPS];
     const char* pal_[PAL_SIZE] = {};
 };
 

@@ -1,6 +1,6 @@
-// Win32 平台層的實作。整個專案只有這個檔案會 include windows.h。
+// 平台層的 Windows 實作（介面見 platform.h）。整個專案只有這個檔案會 include windows.h。
 #define NOMINMAX
-#include "win32.h"
+#include "platform/platform.h"
 
 #include <windows.h>
 #include <mmsystem.h>   // timeBeginPeriod / timeEndPeriod

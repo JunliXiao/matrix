@@ -1,9 +1,9 @@
-#include "renderer.h"
+#include "core/renderer.h"
 
 #include <algorithm>
 #include <cstddef>
 
-#include "util.h"
+#include "core/util.h"
 
 void Renderer::resize(int w, int h) {
     w_ = w;

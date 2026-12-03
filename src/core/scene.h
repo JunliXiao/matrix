@@ -1,7 +1,7 @@
 // 模擬層的介面：每個場景（Matrix、Rain、Snow …）都實作它。
 #pragma once
 
-#include "types.h"
+#include "core/types.h"
 
 class Scene {
 public:

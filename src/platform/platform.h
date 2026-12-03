@@ -1,13 +1,14 @@
-// 平台層（Win32）：程式裡所有用到 windows.h / conio.h / mmsystem.h 的地方都關在 win32.cpp，
-// 這個標頭刻意不含任何 Windows 型別，所以 include 它的檔案不需要 windows.h。
-// 其餘部分（core/、scenes/、外殼的 Renderer 與 InfoPanel）完全不依賴 Win32。
+// 平台層的介面：主控台輸入輸出、影格計時、系統讀數取樣。
+// 這個標頭與作業系統無關（刻意不含任何平台型別）；目前的實作是 platform_win32.cpp，
+// 整個專案只有它會 include windows.h / conio.h / mmsystem.h。要支援其他平台，新增一個實作檔即可。
+// 其餘部分（core/、scenes/、主程式）完全不依賴任何平台 API。
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
 #include <string>
 
-#include "../core/types.h"
+#include "core/types.h"
 
 // 主控台的啟動、還原與輸入輸出：UTF-8、ANSI 跳脫序列、關閉快速編輯、1ms 計時器精度、隱藏游標。
 // 建構時設定好、解構時還原。
@@ -33,8 +34,8 @@ public:
     int  readKey() const;
 
 private:
-    void*         out_ = nullptr;     // 標準輸出的 HANDLE
-    void*         in_ = nullptr;      // 標準輸入的 HANDLE
+    void*         out_ = nullptr;     // 標準輸出的控制代碼（實作私有）
+    void*         in_ = nullptr;      // 標準輸入的控制代碼（實作私有）
     std::uint32_t origInMode_ = 0;    // 結束時要還原的輸入模式
 };
 

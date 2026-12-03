@@ -10,7 +10,7 @@ constexpr uint8_t PAL_NONE         = 0;
 constexpr uint8_t PAL_PANEL_BORDER = 1;
 constexpr uint8_t PAL_PANEL_TEXT   = 2;
 constexpr uint8_t PAL_SCENE_0      = 3;
-constexpr int     PAL_SIZE         = 16;            // 調色盤陣列長度
+constexpr int     PAL_SIZE         = 64;            // 調色盤陣列長度（淡入淡出每個亮度檔位都要一個色位）
 
 // 畫面上的一個格子：只記「顯示什麼、用哪種顏色」。
 //   glyph: Unicode 碼點（僅限 BMP，且不可是代理對 D800–DFFF）；0 = 空白

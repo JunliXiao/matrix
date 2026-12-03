@@ -1,6 +1,6 @@
 // Snow 雪場景。
 // 可調參數、類別與字元集都在這個檔案裡；外部只透過 makeSnowScene() 取得場景。
-#include "scenes.h"
+#include "scenes/factories.h"
 
 #include <algorithm>
 #include <cmath>
@@ -10,11 +10,12 @@
 #include <string>
 #include <vector>
 
-#include "../core/scene.h"
-#include "../core/types.h"
-#include "../core/util.h"
-#include "../core/wind.h"
-#include "../core/world.h"
+#include "core/scene.h"
+#include "core/types.h"
+#include "core/population.h"
+#include "core/util.h"
+#include "core/wind.h"
+#include "core/world.h"
 
 namespace {
 
@@ -55,6 +56,13 @@ constexpr uint16_t SNOW_GLYPHS[][6] = {
 
 // 雪花顏色（xterm 256 色編號）：遠 → 近由暗灰到亮白
 constexpr int SNOW_COLOR[] = {245, 250, 231};
+// X 鍵切換密度時的過渡：雪花數量在 SNOW_DENSITY_TRANSITION_SECONDS 秒內平滑增減（約完成 95%），
+// 新出現的雪花由暗漸亮、消失的由亮漸暗（SNOW_FADE_SECONDS 秒），不會突然冒出或消失。
+// 淡入淡出靠把顏色調暗實現；SNOW_FADE_STEPS 是亮度檔位數（越多越細緻，佔用的調色盤色位也越多）。
+constexpr float SNOW_DENSITY_TRANSITION_SECONDS = 3.0f;
+constexpr float SNOW_FADE_SECONDS = 1.2f;
+constexpr int   SNOW_FADE_STEPS = 5;
+
 constexpr int SNOW_PANEL_BORDER_COLOR = 250;        // 中央看板：邊框
 constexpr int SNOW_PANEL_TEXT_COLOR   = 231;        // 中央看板：文字
 // ============================================================
@@ -76,8 +84,12 @@ public:
         pal_[PAL_PANEL_BORDER] = colors_[0].c_str();
         pal_[PAL_PANEL_TEXT]   = colors_[1].c_str();
         for (int l = 0; l < LAYERS; ++l) {
-            colors_[2 + l] = sgr256(SNOW_COLOR[l], false);
-            pal_[flakeColor(l)] = colors_[2 + l].c_str();
+            for (int k = 0; k < SNOW_FADE_STEPS; ++k) {     // 亮度由暗到亮；最後一檔是原色
+                const float f = static_cast<float>(k + 1) / static_cast<float>(SNOW_FADE_STEPS);
+                std::string& c = colors_[2 + l * SNOW_FADE_STEPS + k];
+                c = sgr256(fadeXterm256(SNOW_COLOR[l], f), false);
+                pal_[flakeColor(l, k)] = c.c_str();
+            }
             for (uint16_t g : SNOW_GLYPHS[l]) {      // 該層的字元表：讀到 0 為止
                 if (g == 0) break;
                 glyphs_[l].push_back(g);
@@ -93,7 +105,7 @@ public:
         width_ = w;
         height_ = h;
         for (int l = 0; l < LAYERS; ++l)
-            adjustLayer(l, /*rescatter=*/true); // 開場就已經在下雪：散佈在整個畫面
+            rescatterLayer(l); // 開場就已經在下雪：散佈在整個畫面（不經過過渡）
     }
 
     void update(float dt) override {
@@ -103,6 +115,9 @@ public:
         const float nearVx = wind_.speedMps() * SNOW_WIND_FOLLOW * ROWS_PER_METER * CELL_ASPECT;
         for (int l = 0; l < LAYERS; ++l) {
             const float windVx = nearVx * (SNOW_FALL_SPEED[l] / SNOW_FALL_SPEED[LAYERS - 1]);
+            // 密度改變時，數量平滑地趨近新的目標（穩定時什麼都不做）
+            stepPopulation(layers_[l], targetCount(l), dt, SNOW_DENSITY_TRANSITION_SECONDS, SNOW_FADE_SECONDS,
+                           pop_[l], [&](Flake& f) { spawn(f, l, /*anywhere=*/true); });
             for (Flake& f : layers_[l]) {
                 f.y += SNOW_FALL_SPEED[l] * f.speed * dt;
                 f.x += windVx * dt;
@@ -110,8 +125,10 @@ public:
                 if (f.phase > TWO_PI) f.phase -= TWO_PI;   // dt 有上限（MAX_DT），減一次就夠
                 f.x = std::fmod(f.x, w);                   // 橫向環繞：密度不會因為風而偏向某一側
                 if (f.x < 0.0f) f.x += w;
-                if (f.y >= static_cast<float>(height_))
-                    spawn(f, l, /*anywhere=*/false);       // 落出畫面：從頂端重新落下
+                if (f.y >= static_cast<float>(height_)) {
+                    if (f.dying) f.fade = 0.0f;            // 正在淡出的落出畫面就直接結束，不再重生
+                    else spawn(f, l, /*anywhere=*/false);  // 落出畫面：從頂端重新落下
+                }
             }
         }
     }
@@ -120,11 +137,13 @@ public:
         if (w <= 0 || h <= 0) return;
         for (int l = 0; l < LAYERS; ++l) {                 // 由遠到近，近的蓋過遠的
             for (const Flake& f : layers_[l]) {
+                const int level = fadeLevel(f.fade, SNOW_FADE_STEPS);
+                if (level < 0) continue;                   // 還沒淡入（完全透明）
                 const int cy = static_cast<int>(std::floor(f.y));
                 if (cy < 0 || cy >= h) continue;
                 int cx = static_cast<int>(std::floor(f.x + f.amp * std::sin(f.phase))) % w;
                 if (cx < 0) cx += w;
-                grid[static_cast<size_t>(cy) * w + cx] = Cell{f.glyph, flakeColor(l)};
+                grid[static_cast<size_t>(cy) * w + cx] = Cell{f.glyph, flakeColor(l, level)};
             }
         }
     }
@@ -132,9 +151,7 @@ public:
     bool onKey(int key) override {
         if (wind_.handleKey(key)) return false;            // ← →：風向（風的狀態與 Rain 共用）
         if (key == 'X') {                                  // X：密度循環
-            densityLevel_ = (densityLevel_ + 1) % DENSITY_LEVEL_COUNT;
-            for (int l = 0; l < LAYERS; ++l)
-                adjustLayer(l, /*rescatter=*/false);       // 增加的隨機出現在畫面上，減少的直接移除
+            densityLevel_ = (densityLevel_ + 1) % DENSITY_LEVEL_COUNT;   // 只改目標；實際數量在 update() 裡漸進地趕上
         }
         return false;                                      // 配色固定，不需要整幀重畫
     }
@@ -148,12 +165,17 @@ private:
     static_assert(countOf(SNOW_SWAY_AMPLITUDE) == LAYERS, "SNOW_SWAY_AMPLITUDE needs one entry per layer");
     static_assert(countOf(SNOW_COLOR) == LAYERS, "SNOW_COLOR needs one entry per layer");
     static_assert(countOf(SNOW_GLYPHS) == LAYERS, "SNOW_GLYPHS needs one row per layer");
-    static_assert(PAL_SCENE_0 + LAYERS <= PAL_SIZE, "too many layers for the palette (raise PAL_SIZE)");
+    static_assert(SNOW_FADE_STEPS >= 1, "SNOW_FADE_STEPS must be at least 1");
+    static_assert(PAL_SCENE_0 + LAYERS * SNOW_FADE_STEPS <= PAL_SIZE,
+                  "too many layers / fade steps for the palette (raise PAL_SIZE)");
     static_assert(SNOW_DEFAULT_DENSITY_LEVEL >= 0 && SNOW_DEFAULT_DENSITY_LEVEL < DENSITY_LEVEL_COUNT,
                   "SNOW_DEFAULT_DENSITY_LEVEL is out of range");
     static constexpr float TWO_PI = 6.28318531f;
 
-    static uint8_t flakeColor(int layer) { return static_cast<uint8_t>(PAL_SCENE_0 + layer); }
+    // 調色盤索引：第 layer 層、亮度檔位 level
+    static uint8_t flakeColor(int layer, int level) {
+        return static_cast<uint8_t>(PAL_SCENE_0 + layer * SNOW_FADE_STEPS + level);
+    }
 
     struct Flake {
         float x = 0.0f, y = 0.0f; // 基準位置（不含搖擺）；y 可為負（還在畫面上方）
@@ -161,6 +183,8 @@ private:
         float omega = 1.0f;       // 搖擺角速度（rad/s）
         float amp = 1.0f;         // 搖擺幅度（格）
         float speed = 1.0f;       // 落速倍率（接近 1）
+        float fade = 1.0f;        // 可見度 0 ~ 1：切換密度時新的雪花由 0 淡入，要消失的淡出到 0
+        bool  dying = false;      // 正在淡出（淡到 0 就移除，不再重生）
         uint16_t glyph = '*';
     };
 
@@ -182,12 +206,12 @@ private:
         return static_cast<size_t>(std::lround(total * SNOW_LAYER_SHARE_PERCENT[layer] / 100.0));
     }
 
-    // 讓這一層的雪花數量符合目前的密度與視窗大小
-    void adjustLayer(int layer, bool rescatter) {
+    // 立刻把這一層重新散佈成目前密度與視窗大小對應的數量（開場、視窗縮放時用，不經過過渡）
+    void rescatterLayer(int layer) {
         std::vector<Flake>& v = layers_[layer];
+        v.clear();
+        pop_[layer] = PopulationState{};
         const size_t n = targetCount(layer);
-        if (rescatter) v.clear();
-        if (v.size() > n) v.resize(n);
         while (v.size() < n) {
             Flake f;
             spawn(f, layer, /*anywhere=*/true);
@@ -199,8 +223,9 @@ private:
     int width_ = 0, height_ = 0;
     int densityLevel_ = SNOW_DEFAULT_DENSITY_LEVEL;
     std::vector<Flake> layers_[LAYERS];
+    PopulationState pop_[LAYERS];
     std::vector<uint16_t> glyphs_[LAYERS];
-    std::string colors_[2 + LAYERS];
+    std::string colors_[2 + LAYERS * SNOW_FADE_STEPS];
     const char* pal_[PAL_SIZE] = {};
 };
 

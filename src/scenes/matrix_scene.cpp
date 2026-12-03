@@ -1,6 +1,6 @@
 // Matrix 文字雨場景。
 // 可調參數、類別與字元集都在這個檔案裡；外部只透過 makeMatrixScene() 取得場景。
-#include "scenes.h"
+#include "scenes/factories.h"
 
 #include <algorithm>
 #include <cmath>
@@ -10,10 +10,10 @@
 #include <string>
 #include <vector>
 
-#include "../core/scene.h"
-#include "../core/types.h"
-#include "../core/util.h"
-#include "../core/wind.h"
+#include "core/scene.h"
+#include "core/types.h"
+#include "core/util.h"
+#include "core/wind.h"
 
 namespace {
 
